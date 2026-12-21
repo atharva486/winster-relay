@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from psycopg import OperationalError
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from dellivery.conversations import ConversationError, Conversations
@@ -65,6 +66,7 @@ def create_app(
         return JSONResponse(status_code=error.status, content={"detail": str(error)})
 
     @app.exception_handler(TmsError)
+    @app.exception_handler(OperationalError)
     @app.exception_handler(TimeoutError)
     async def unavailable(_request, _error):
         return JSONResponse(status_code=503, content={"detail": "Upstream unavailable"})

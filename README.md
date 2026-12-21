@@ -2,6 +2,18 @@
 
 [Software requirements](SOFTWARE_REQUIREMENTS.md) govern the build. [Discovery](docs/discovery.md) records the client workflow and success criteria.
 
+## Run the browser walkthrough
+
+With Docker Compose, start the local simulator and a dedicated PostgreSQL 16 instance:
+
+```sh
+WINSTER_DEMO_PASSWORD=local-walkthrough \
+WINSTER_DEMO_SECRET=replace-with-a-stable-local-secret-of-at-least-32-bytes \
+docker compose up --build
+```
+
+Open `http://127.0.0.1:8765/` and sign in as `Fatima` with the configured password. Keep the same demo secret across restarts so the stored transcripts remain readable. Set `WINSTER_PORT` if the local port is occupied. Follow the [walkthrough script](docs/walkthrough.md) for the browser demo, wrong-reschedule role-play, and rollout measurements.
+
 ## Checkpoint 1 — TMS transport
 
 The transport retries throttled or transient reads within a deadline. Every attempt reserves capacity through PostgreSQL. Writes carry the same idempotency key and body on replay. If a response is lost and the replay window is unknown or expired, the transport reports that the outcome needs reconciliation. Pagination follows adapter-provided cursors and detects cycles.
@@ -68,6 +80,19 @@ uv run --locked python -m dellivery.eval /path/to/dellivery_pack_v1.zip
 ```
 
 The scorer emits aggregate JSON and deletes its temporary test schema. It reports the complete public regression and a deterministic template partition. Public examples informed development. Add `--allocated-cost-inr` to calculate cost per accepted recovery action. Cost per verified rescue requires actual delivery evidence.
+
+GitHub Actions runs the PostgreSQL suite and the production React build on pushes and pull requests. The Compose service is a local demo. Live routing and hosting require the sandbox checks listed in the walkthrough.
+
+## Checkpoint 9 — Local load check
+
+The benchmark sends 40 concurrent desk reads and 20 concurrent local customer turns during a 2,000-event backfill. It uses the same bounded PostgreSQL connection pool as the browser demo.
+
+```sh
+DELLIVERY_TEST_DATABASE_URL=postgresql://localhost/dellivery_test \
+uv run --locked python -m dellivery.benchmark /path/to/dellivery_pack_v1.zip
+```
+
+The recorded local run completed all 60 requests and imported all 2,000 events. Desk p95 was 225 ms and local-turn p95 was 358 ms. The run used ASGI transport and a simulated feed. Live TMS latency, throttling, and production capacity need separate measurement.
 
 ## Run the checks
 

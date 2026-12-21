@@ -1,0 +1,16 @@
+**
+!pyproject.toml
+!uv.lock
+!dellivery/
+!dellivery/**
+!migrations/
+!migrations/*.sql
+!frontend/
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/tsconfig.json
+!frontend/index.html
+!frontend/src/
+!frontend/src/**
+**/__pycache__/
+**/*.pyc

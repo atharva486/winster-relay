@@ -15,6 +15,7 @@ import httpx
 import psycopg
 import uvicorn
 from cryptography.fernet import Fernet
+from psycopg_pool import AsyncConnectionPool
 
 from dellivery.actions import dispatch_one
 from dellivery.api import create_app
@@ -150,11 +151,8 @@ def build_demo():
     if len(secret) < 32:
         raise ValueError("WINSTER_DEMO_SECRET needs at least 32 bytes")
 
-    @asynccontextmanager
-    async def connection():
-        async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
-            yield conn
-
+    pool = AsyncConnectionPool(dsn, min_size=4, max_size=16, timeout=5, kwargs={"autocommit": True}, open=False)
+    connection = pool.connection
     cipher = Fernet(base64.urlsafe_b64encode(hmac.digest(secret, b"demo-encryption", "sha256")))
     service = Conversations(connection, cipher, hmac.digest(secret, b"demo-identity", "sha256"), DemoGateway(connection))
     desk = Desk(service, service.tenant_for_key(DEMO_KEY))
@@ -176,21 +174,23 @@ def build_demo():
 
     @asynccontextmanager
     async def lifespan(_app):
-        await migrate(connection)
-        async with connection() as conn:
-            tenants = await (await conn.execute("SELECT id FROM conversation_tenants")).fetchall()
-        allowed = {service.tenant_for_key(key) for key in (DEMO_KEY, EVAL_KEY)}
-        if any(tenant not in allowed for (tenant,) in tenants):
-            raise RuntimeError("Use a separate database for the demo and keep its encryption secret stable")
-        for awb in SHIPMENTS:
-            await service.start(awb, DEMO_KEY)
-        task = asyncio.create_task(follow_ups())
-        try:
-            yield
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        async with pool:
+            await pool.wait(timeout=15)
+            await migrate(connection)
+            async with connection() as conn:
+                tenants = await (await conn.execute("SELECT id FROM conversation_tenants")).fetchall()
+            allowed = {service.tenant_for_key(key) for key in (DEMO_KEY, EVAL_KEY)}
+            if any(tenant not in allowed for (tenant,) in tenants):
+                raise RuntimeError("Use a separate database for the demo and keep its encryption secret stable")
+            for awb in SHIPMENTS:
+                await service.start(awb, DEMO_KEY)
+            task = asyncio.create_task(follow_ups())
+            try:
+                yield
+            finally:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
     app.router.lifespan_context = lifespan
     return app

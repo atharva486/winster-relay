@@ -1,0 +1,33 @@
+services:
+  database:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: winster_demo
+      POSTGRES_USER: winster
+      POSTGRES_PASSWORD: winster-internal-demo
+    volumes:
+      - demo_database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U winster -d winster_demo"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+  app:
+    build: .
+    depends_on:
+      database:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WINSTER_PORT:-8765}:8765"
+    environment:
+      WINSTER_DEMO_DATABASE_URL: postgresql://winster:winster-internal-demo@database/winster_demo
+      WINSTER_DEMO_PASSWORD: ${WINSTER_DEMO_PASSWORD:?Set the local operator password}
+      WINSTER_DEMO_SECRET: ${WINSTER_DEMO_SECRET:?Set a stable demo secret of at least 32 bytes}
+      ENABLE_EVAL_HOOKS: "false"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 15
+volumes:
+  demo_database:
