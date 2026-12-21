@@ -32,7 +32,13 @@ This slice supports a confirmed re-attempt in English, Hinglish, Hindi, and Tami
 
 Address correction collects a house or flat identifier, locality, landmark, and six-digit pincode. It checks serviceability through the gateway before asking for confirmation and again before write-back. A late check can only update the proposal revision that requested it. Prepaid requests and returns require explicit confirmation. The prepaid receipt confirms that the link request was accepted and makes no payment claim.
 
-The live serviceability and write endpoints still need verification. Desk takeover, reminders, and the browser chat are pending.
+The live serviceability and write endpoints still need verification.
+
+## Checkpoint 6 — Desk and follow-up backend
+
+The optional desk API offers authenticated filters, shipment timelines, takeover, and operator replies. A taken-over conversation keeps incoming messages visible to the desk and blocks automated writes before transmission. STOP also blocks operator replies. Operator sessions use an HttpOnly cookie and CSRF validation for mutations.
+
+The follow-up sweep can create one inbox reminder after two hours without a reply and route unresolved conversations to the desk after 24 hours of inactivity. It skips opted-out, historical, superseded, and evaluator cases. Evaluator and operational conversations require separate TMS keys. Resolved cases remain available for review, and desk mutations are blocked. Desk metrics cover the operational conversation cohort and report outbound contact and verified rescue as unavailable without delivery evidence. The browser screens, periodic sweeps, and external customer invitations are pending.
 
 ## Run the checks
 

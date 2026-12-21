@@ -11,6 +11,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from dellivery.conversations import ConversationError, Conversations
+from dellivery.desk import Desk
+from dellivery.desk_api import DeskAccess, attach_desk
 from dellivery.intake import IntakeError
 from dellivery.tms import TmsError
 
@@ -44,7 +46,10 @@ def response_messages(text: str | None) -> list[Message]:
     return [] if text is None else [Message(text=text)]
 
 
-def create_app(conversations: Conversations, *, enable_eval: bool | None = None) -> FastAPI:
+def create_app(
+    conversations: Conversations, *, enable_eval: bool | None = None,
+    desk_config: tuple[Desk, DeskAccess] | None = None,
+) -> FastAPI:
     app = FastAPI(title="Winster Relay")
 
     @app.exception_handler(RequestValidationError)
@@ -65,6 +70,8 @@ def create_app(conversations: Conversations, *, enable_eval: bool | None = None)
     async def ambiguous_incident(_request, _error):
         return JSONResponse(status_code=409, content={"detail": "Ambiguous incident"})
 
+    if desk_config is not None:
+        attach_desk(app, *desk_config)
     if enable_eval is None:
         enable_eval = os.getenv("ENABLE_EVAL_HOOKS", "").casefold() in {"1", "true"}
     if not enable_eval:
@@ -73,7 +80,7 @@ def create_app(conversations: Conversations, *, enable_eval: bool | None = None)
     @app.post("/api/eval/conversations")
     async def start(body: StartRequest) -> Started:
         async with asyncio.timeout(30):
-            conversation_id, text = await conversations.start(body.awb, body.tms_api_key)
+            conversation_id, text = await conversations.start(body.awb, body.tms_api_key, evaluation=True)
         return Started(conversation_id=conversation_id, messages=response_messages(text))
 
     @app.post("/api/eval/conversations/{conversation_id}/messages")

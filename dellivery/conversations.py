@@ -78,12 +78,27 @@ class Conversations:
     def _hash(self, value: bytes) -> bytes:
         return hmac.digest(self.secret, value, "sha256")
 
-    async def start(self, awb: str, api_key: str) -> tuple[UUID, str | None]:
+    def tenant_for_key(self, api_key: str) -> UUID:
+        return UUID(bytes=self._hash(b"tenant:" + api_key.encode())[:16])
+
+    async def start(self, awb: str, api_key: str, *, evaluation: bool = False) -> tuple[UUID, str | None]:
         event = await self.gateway.find_ndr(awb, api_key)
         if event is None or event.awb != awb:
             raise ConversationError(404)
-        tenant = UUID(bytes=self._hash(b"tenant:" + api_key.encode())[:16])
+        tenant = self.tenant_for_key(api_key)
         async with self.connection() as conn, conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO conversation_tenants (id, sealed_tms_key, is_evaluation)
+                VALUES (%s, %s, %s) ON CONFLICT DO NOTHING
+                """,
+                (tenant, self.cipher.encrypt(api_key.encode()), evaluation),
+            )
+            stored_mode, = await (await conn.execute(
+                "SELECT is_evaluation FROM conversation_tenants WHERE id = %s", (tenant,)
+            )).fetchone()
+            if stored_mode != evaluation:
+                raise ConversationError(409)
             await self.intake.ingest(conn, tenant, event, historical=False)
         async with self.connection() as conn, conn.transaction():
             ship, incident, active, sealed = await self.intake.resolve_incident(conn, tenant, event)
@@ -97,10 +112,6 @@ class Conversations:
             digest = self._hash(tenant.bytes + identity.encode()) if identity is not None else None
             language = customer.get("preferred_language")
             language = language if language in REPLIES else "en"
-            await conn.execute(
-                "INSERT INTO conversation_tenants VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                (tenant, self.cipher.encrypt(api_key.encode())),
-            )
             if digest is not None:
                 await conn.execute(
                     "INSERT INTO contact_preferences (tenant_id, contact_digest) VALUES (%s, %s) "
@@ -110,13 +121,14 @@ class Conversations:
             conversation_id, = await (await conn.execute(
                 """
                 INSERT INTO conversations (
-                    id, tenant_id, shipment_id, incident_id, contact_digest, language, handoff, proposal_kind
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    id, tenant_id, shipment_id, incident_id, contact_digest, language, handoff,
+                    proposal_kind, is_evaluation
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (tenant_id, incident_id) DO UPDATE SET incident_id = EXCLUDED.incident_id
                 RETURNING id
                 """,
                 (uuid4(), tenant, ship, incident, digest, language, digest is None,
-                 "address_update" if context["reason_code"] == "ADDRESS_ISSUE" else "reattempt"),
+                 "address_update" if context["reason_code"] == "ADDRESS_ISSUE" else "reattempt", evaluation),
             )).fetchone()
             stored_contact, stored_language = await (await conn.execute(
                 "SELECT contact_digest, language FROM conversations WHERE id = %s", (conversation_id,)
@@ -210,7 +222,11 @@ class Conversations:
             return Turn(silence=True)
         if stop:
             return await self._stop(conn, conversation_id, raw, tenant, ship, incident, contact, sealed)
-        if not active or handoff:
+        if not active:
+            return Turn(silence=True)
+        if handoff:
+            display = "[payment credentials omitted]" if contains_payment_credentials(text) else raw
+            await self._record(conn, conversation_id, "customer", display)
             return Turn(silence=True)
 
         language = language_for(text, language)
@@ -384,7 +400,7 @@ class Conversations:
         return Turn(text=REPLIES[language]["handoff"])
 
     @staticmethod
-    async def _withdraw_pending(conn, action_id) -> None:
+    async def _withdraw_pending(conn, action_id, *, event="cancelled_by_customer") -> None:
         await conn.execute(
             """
             WITH cancelled AS (
@@ -393,9 +409,9 @@ class Conversations:
                 RETURNING id, claim_no
             )
             INSERT INTO tms_action_events (action_id, event, claim_no)
-            SELECT id, 'cancelled_by_customer', claim_no FROM cancelled
+            SELECT id, %s, claim_no FROM cancelled
             """,
-            (action_id,),
+            (action_id, event),
         )
 
     async def _send(self, claim: ClaimedAction, write: Write) -> None:

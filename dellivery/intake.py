@@ -87,6 +87,7 @@ class NdrIntake:
         )).fetchone()
 
     async def ingest(self, conn: AsyncConnection, tenant: UUID, event: NdrEvent, *, historical: bool) -> bool:
+        context = json.loads(event.context)
         async with conn.transaction():
             awb = self._digest(tenant, b"awb:", event.awb)
             external_id = self._digest(tenant, b"ndr:", event.external_id)
@@ -109,13 +110,14 @@ class NdrIntake:
                 """
                 INSERT INTO ndr_incidents
                     (id, tenant_id, shipment_id, ndr_digest, attempt_no, attempted_at,
-                     historical, sealed_context)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                     historical, sealed_context, brand, reason_code)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (tenant_id, ndr_digest) DO NOTHING RETURNING id
                 """,
                 (
                     incident, tenant, shipment, external_id, event.attempt_no,
                     event.attempted_at, historical, self._cipher.encrypt(event.context),
+                    context.get("brand"), context.get("reason_code"),
                 ),
             )).fetchone()
             if inserted is None:
