@@ -10,7 +10,7 @@ type EventEntry = { event: string; time: string; sequence: string; text?: string
 type Timeline = { case: Case; events: EventEntry[] }
 type Metrics = { chat_ready: number; replied: number; resolved: number; recovery_action_pct: number | null; median_resolution_seconds: number | null }
 type Session = { operator: string; csrf_token: string }
-type Thread = { messages: EventEntry[]; can_reply: boolean; language: string; operator: string | null }
+type Thread = { messages: EventEntry[]; can_reply: boolean; language: string; operator: string | null; handoff: boolean }
 
 class ApiError extends Error {
   constructor(public status: number) { super(status === 503 ? 'The action is still pending. Try again shortly.' : 'This request could not be completed.') }
@@ -290,7 +290,8 @@ function Chat({ token }: { token: string }) {
   }
   return <main className="chat"><section className="chat-card">
     <header className="chat-head"><Brand /><h1>Delivery chat</h1>
-      <p>{thread?.operator ? `${thread.operator} · Delivery desk` : 'Delivery assistance'}</p></header>
+      <p>{thread?.operator ? `${thread.operator} · Delivery desk` :
+        thread?.can_reply && thread.handoff ? 'Waiting for the delivery desk' : 'Delivery assistance'}</p></header>
     <div className="chat-body">
       {!thread && !loadError && <p className="empty">Loading conversation…</p>}
       {thread && <Messages events={thread.messages} />}

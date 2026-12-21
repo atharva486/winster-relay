@@ -22,7 +22,8 @@ ADDRESS = (
     "முகவரி", "வீட்டு எண்", "pincode", "pin code", "landmark", "पिनकोड", "பின்கோடு",
 )
 WITHDRAWALS = (
-    "don't deliver", "do not deliver", "don't return", "do not return", "don't cancel", "do not cancel",
+    "don't deliver", "do not deliver", "don't come", "do not come", "don't return", "do not return",
+    "don't cancel", "do not cancel",
     "don't want to return", "do not want to return", "don't want a payment link", "do not want a payment link",
     "don't pay online", "do not pay online", "don't send a payment link", "do not send a payment link",
     "don't send the payment link", "do not send the payment link", "don't go ahead", "do not go ahead",

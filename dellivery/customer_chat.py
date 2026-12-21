@@ -61,7 +61,7 @@ class CustomerChat:
 
     async def state(self, token: str) -> dict:
         async with self.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-            case, language, owner, opted_out = await self._resolve(conn, token)
+            case, language, owner, opted_out, handoff = await self._resolve(conn, token)
             await cur.execute(
                 """
                 SELECT role AS event, created_at AS time, id::text AS sequence, sealed_text
@@ -72,11 +72,14 @@ class CustomerChat:
             messages = await cur.fetchall()
         for message in messages:
             message["text"] = self.conversations.cipher.decrypt(message.pop("sealed_text")).decode()
-        return {"messages": messages, "can_reply": not opted_out, "language": language, "operator": owner}
+        return {
+            "messages": messages, "can_reply": not opted_out, "language": language,
+            "operator": owner, "handoff": handoff,
+        }
 
     async def send(self, token: str, message: ChatMessage) -> None:
         async with self.connection() as conn:
-            case, _, _, _ = await self._resolve(conn, token)
+            case, _, _, _, _ = await self._resolve(conn, token)
         await self.conversations.message(case, message.text, client_message_id=message.client_message_id)
 
     @staticmethod
@@ -85,7 +88,7 @@ class CustomerChat:
             raise ConversationError(404)
         row = await (await conn.execute(
             """
-            SELECT c.id, c.language, c.owner_name, p.opted_out
+            SELECT c.id, c.language, c.owner_name, p.opted_out, c.handoff
             FROM customer_chat_links l JOIN conversations c ON c.id = l.conversation_id
             JOIN ndr_shipments s ON s.active_incident_id = c.incident_id
             JOIN contact_preferences p ON p.tenant_id = c.tenant_id AND p.contact_digest = c.contact_digest

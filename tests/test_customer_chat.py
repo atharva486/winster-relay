@@ -107,7 +107,7 @@ def test_customer_inbox_receives_operator_reply_without_bot_competition(database
                 assert response.status_code == 204
                 await desk.reply(case, "Fatima", "I can review this delivery.")
                 state = (await client.get("/api/chat/state", headers=auth)).json()
-                assert state["operator"] == "Fatima"
+                assert state["operator"] == "Fatima" and state["handoff"]
                 assert [(m["event"], m["text"]) for m in state["messages"]][1:] == [
                     ("customer", "I need help"), ("operator", "I can review this delivery."),
                 ]

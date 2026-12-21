@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -20,8 +21,9 @@ DAY_WORDS = {
 YES = {
     "yes", "yes correct", "correct", "confirm", "yes please", "haan", "ha", "haan sahi hai",
     "हाँ", "हां", "हाँ सही है", "जी हाँ", "हाँ पक्का", "ஆம்", "ஆம் சரி", "சரி", "ஆமாம்",
+    "ok", "okay", "theek hai", "thik hai", "haan theek hai", "kar dijiye", "ठीक है",
 }
-NO = {"no", "no thanks", "nahi", "नहीं", "வேண்டாம்", "இல்லை"}
+NO = {"no", "no thanks", "nahi", "nhi", "nahin", "नहीं", "வேண்டாம்", "இல்லை"}
 STOP = {
     "stop", "unsubscribe", "opt out", "opt-out", "stop messaging me", "stop sending messages",
     "stop contacting me", "stop texting me", "stop sending me messages",
@@ -67,35 +69,199 @@ def language_for(text: str, current: str) -> str:
     if re.search(r"[\u0900-\u097f]", text):
         return "hi"
     if contains(text, ("haan", "kal", "aaj", "parso", "subah", "dopahar", "shaam",
-                       "bhej", "nahi", "galat", "paas", "karo", "chahiye")):
+                       "bhej", "nahi", "nhi", "baje", "kijiye", "galat", "paas", "karo", "chahiye")):
         return "hinglish"
     if contains(text, ("deliver", "tomorrow", "today", "please")):
         return "en"
     return current
 
 
-def parse_slot(text: str, today: date) -> tuple[date | None, str | None, bool]:
-    slots = [slot for slot, words in SLOT_WORDS.items() if contains(text, words)]
-    negated = re.search(r"\b(?:not|no)\s+(?:in\s+)?(?:the\s+)?(?:morning|afternoon|evening)\b", text)
-    local_denial = contains(text, ("subah nahi", "dopahar nahi", "shaam nahi", "सुबह नहीं",
-                                   "दोपहर नहीं", "शाम नहीं", "காலை வேண்டாம்", "மதியம் வேண்டாம்",
-                                   "மாலை வேண்டாம்"))
-    if negated or local_denial:
-        return None, None, True
+@dataclass(frozen=True)
+class ScheduleDetails:
+    day: date | None
+    slot: str | None
+    day_problem: bool = False
+    time_question: str | None = None
+    exact_time: bool = False
+    pending_clock: time | None = None
+
+    @property
+    def mentioned(self) -> bool:
+        return self.day is not None or self.slot is not None or self.day_problem or self.time_question is not None
+
+
+ORDINAL = r"(?:st|nd|rd|th)"
+MONTH_NAMES = (
+    "january jan जनवरी ஜனவரி", "february feb फरवरी फ़रवरी பிப்ரவரி",
+    "march mar मार्च மார்ச்", "april apr अप्रैल ஏப்ரல்", "may मई மே", "june jun जून ஜூன்",
+    "july jul जुलाई ஜூலை", "august aug अगस्त ஆகஸ்ட்", "september sep sept सितंबर सितम्बर செப்டம்பர்",
+    "october oct अक्टूबर அக்டோபர்", "november nov नवंबर नवम्बर நவம்பர்",
+    "december dec दिसंबर दिसम्बर டிசம்பர்",
+)
+MONTHS = {name: index for index, names in enumerate(MONTH_NAMES, 1) for name in names.split()}
+MONTH_PATTERN = "|".join(sorted(MONTHS, key=len, reverse=True))
+TEXT_DATE = re.compile(
+    rf"(?<!\w)(?:(?P<first_day>[0-9]{{1,2}})(?:\s*{ORDINAL})?"
+    rf"(?:\s+(?:of|ko|को))?\s+(?P<last_month>{MONTH_PATTERN})\.?"
+    rf"|(?P<first_month>{MONTH_PATTERN})\.?\s+(?P<last_day>[0-9]{{1,2}})(?:\s*{ORDINAL})?)"
+    r"(?:[ ,]+(?P<year>[0-9]{4}))?(?!\w)"
+)
+NUMERIC_DATE = re.compile(r"(?<![\w/-])([0-9]{1,2})([-/])([0-9]{1,2})(?:\2([0-9]{4}|[0-9]{2}))?(?![\w/-])")
+DOTTED_DATE = re.compile(r"(?<![\w.])([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4}|[0-9]{2})(?!\w)")
+ISO_DATE = re.compile(r"(?<![\w-])([0-9]{4})-([0-9]{2})-([0-9]{2})(?![\w-])")
+DATE_NUMBER = re.compile(
+    rf"(?<![\w-])(?:on\s+(?:the\s+)?([0-9]{{1,2}}){ORDINAL}?"
+    rf"|([0-9]{{1,2}})\s*(?:{ORDINAL}|ko|tareekh|tarikh|tarik|को|तारीख|ஆம் தேதி))"
+    r"(?![\w:])(?!\s*(?:a\.?m\.?|p\.?m\.?|baje)(?!\w))"
+)
+WEEKDAY_NAMES = (
+    "monday mon somvaar somvar सोमवार திங்கள்",
+    "tuesday tue mangalvaar mangalvar मंगलवार செவ்வாய்",
+    "wednesday wed budhvaar budhvar बुधवार புதன்",
+    "thursday thu guruvaar guruwar गुरुवार வியாழன்",
+    "friday fri shukravaar shukravar शुक्रवार வெள்ளி",
+    "saturday sat shanivaar shanivar शनिवार சனி",
+    "sunday sun ravivaar ravivar रविवार ஞாயிறு",
+)
+WEEKDAYS = {name: index for index, names in enumerate(WEEKDAY_NAMES) for name in names.split()}
+WEEKDAY = re.compile(rf"(?<!\w)(?:(next|this)\s+)?({'|'.join(WEEKDAYS)})(?!\w)")
+CLOCK = re.compile(
+    r"(?<![\w:-])(?:(at)\s+)?([0-9]{1,2})(?::([0-9]{2})(?![0-9]))?"
+    r"\s*(?:(a\.?m\.?|p\.?m\.?)|(baje|बजे|மணி))?(?![\w:-])"
+)
+
+
+def parse_slot(text: str, today: date, pending_clock: time | None = None) -> ScheduleDetails:
+    text = "".join(str(unicodedata.decimal(char)) if char.isdecimal() else char for char in text)
+    meridiem = re.fullmatch(r"([ap])\s*\.?\s*m\.?\s*(?:please)?[.!?]*", text)
+    if meridiem and pending_clock is not None:
+        slot, question = _clock_slot(
+            str(pending_clock.hour), str(pending_clock.minute), meridiem[1] + "m", None
+        )
+        return ScheduleDetails(None, slot, time_question=question, exact_time=slot is not None)
+    day, day_problem, time_text = _requested_day(text, today)
+    slot, time_question, exact, pending = _requested_time(time_text)
+    return ScheduleDetails(day, slot, day_problem, time_question, exact, pending)
+
+
+def _requested_day(text: str, today: date) -> tuple[date | None, bool, str]:
+    window = tuple(today + timedelta(days=offset) for offset in range(4))
     dates = set()
-    for raw in re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", text):
-        try:
-            dates.add(date.fromisoformat(raw))
-        except ValueError:
-            return None, None, True
-    remaining = text
+    rejected = False
+    problem = False
+
+    def collect(matches, matching_day):
+        nonlocal text, rejected, problem
+        for match in matches:
+            if _negated(text, match):
+                rejected = True
+            else:
+                candidate = matching_day(match)
+                if candidate is None:
+                    problem = True
+                else:
+                    dates.add(candidate)
+        # Mask dates before looking for shorter date forms or clock times.
+        for match in reversed(matches):
+            text = text[:match.start()] + " " * len(match[0]) + text[match.end():]
+
+    def match_date(day, month=None, year=None):
+        return next((candidate for candidate in window
+                     if candidate.day == int(day)
+                     and (month is None or candidate.month == int(month))
+                     and (year is None or candidate.year % (100 if len(year) == 2 else 10000) == int(year))), None)
+
+    collect(list(ISO_DATE.finditer(text)), lambda match: match_date(match[3], match[2], match[1]))
+    collect(list(NUMERIC_DATE.finditer(text)), lambda match: match_date(match[1], match[3], match[4]))
+    collect(list(DOTTED_DATE.finditer(text)), lambda match: match_date(match[1], match[2], match[3]))
+    collect(list(TEXT_DATE.finditer(text)), lambda match: match_date(
+        match["first_day"] or match["last_day"], MONTHS[match["first_month"] or match["last_month"]], match["year"],
+    ))
+    collect(list(DATE_NUMBER.finditer(text)), lambda match: match_date(match[1] or match[2]))
+    collect(list(WEEKDAY.finditer(text)), lambda match: next(
+        (candidate for candidate in window if match[1] != "next" and candidate.weekday() == WEEKDAYS[match[2]]), None
+    ))
     for offset, words in DAY_WORDS.items():
         for word in words:
-            pattern = rf"(?<!\w){re.escape(word)}(?!\w)"
-            remaining, matches = re.subn(pattern, " ", remaining)
-            if matches:
-                dates.add(today + timedelta(days=offset))
-    return next(iter(dates), None), next(iter(slots), None), len(dates) > 1 or len(slots) > 1
+            matches = list(re.finditer(rf"(?<!\w){re.escape(word)}(?!\w)", text))
+            collect(matches, lambda _match: window[offset])
+    if problem or len(dates) > 1 or (rejected and not dates) or contains(text, ("next week", "next month")):
+        return None, True, text
+    return next(iter(dates), None), False, text
+
+
+def _negated(text: str, match: re.Match) -> bool:
+    before = text[:match.start()]
+    after = text[match.end():]
+    return bool(
+        re.search(
+            r"(?<!\w)(?:not|no|can't(?: do)?|cannot(?: do)?)\s+"
+            r"(?:(?:in|on|at|before|after)\s+)?(?:the\s+)?$", before,
+        )
+        or re.match(
+            r"\s+(?:nahi|nahin|nhi|नहीं|வேண்டாம்|won't work|will not work|doesn't work|does not work|"
+            r"can't work|isn't possible|is not possible)(?!\w)", after,
+        )
+    )
+
+
+def _requested_time(text: str) -> tuple[str | None, str | None, bool, time | None]:
+    slots = set()
+    for slot, words in SLOT_WORDS.items():
+        for word in words:
+            for match in re.finditer(rf"(?<!\w){re.escape(word)}(?!\w)", text):
+                if _negated(text, match):
+                    return None, "time_unclear", False, None
+                slots.add(slot)
+    if len(slots) > 1:
+        return None, "time_unclear", False, None
+
+    clock_slots = set()
+    pending = set()
+    for match in CLOCK.finditer(text):
+        at, hour, minute, meridiem, spoken = match.groups()
+        if not (at or minute or meridiem or spoken):
+            continue
+        if _negated(text, match):
+            return None, "time_unclear", False, None
+        resolved, question = _clock_slot(hour, minute, meridiem, next(iter(slots), None))
+        if question == "time_meridiem":
+            pending.add(time(int(hour), int(minute or "0")))
+            continue
+        if question is not None:
+            return None, question, False, None
+        clock_slots.add(resolved)
+
+    if len(clock_slots) > 1 or len(pending) > 1 or (pending and clock_slots):
+        return None, "time_unclear", False, None
+    if pending:
+        return None, "time_meridiem", False, next(iter(pending))
+    if clock_slots:
+        return next(iter(clock_slots)), None, True, None
+    return next(iter(slots), None), None, False, None
+
+
+def _clock_slot(hour: str, minute: str | None, meridiem: str | None, hint: str | None) -> tuple[str | None, str | None]:
+    hours, minutes = int(hour), int(minute or "0")
+    if hours > 23 or minutes > 59 or (meridiem and not 1 <= hours <= 12):
+        return None, "time_unclear"
+    if meridiem:
+        pm = meridiem.startswith("p")
+        if hint and ((hint == "morning") == pm):
+            return None, "time_unclear"
+        hours = hours % 12 + (12 if pm else 0)
+    elif hours == 0 or hours > 12 or (minute and hour.startswith("0") and len(hour) == 2):
+        if hint and ((hint == "morning") != (hours < 12)):
+            return None, "time_unclear"
+    elif hint and hours:
+        hours = hours % 12 + (0 if hint == "morning" else 12)
+    else:
+        return None, "time_meridiem"
+
+    if hours < 6 or hours >= 21:
+        return None, "time_unavailable"
+    clock = time(hours, minutes)
+    return next(slot for slot, cutoff in SLOT_CLOSE.items() if clock < cutoff), None
 
 
 def valid_slot(day: date, slot: str | None, now: datetime) -> bool:

@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -291,7 +291,8 @@ class Conversations:
             SELECT c.tenant_id, c.shipment_id, c.incident_id, c.contact_digest, c.language,
                    c.proposal_date, c.proposal_slot, c.proposal_revision, c.clarification_count,
                    c.awaiting_confirmation, c.action_id, c.handoff, i.sealed_context,
-                   s.active_incident_id = c.incident_id, c.proposal_kind, c.sealed_address_draft, i.brand
+                   s.active_incident_id = c.incident_id, c.proposal_kind, c.sealed_address_draft, i.brand,
+                   c.pending_clock
             FROM conversations c
             JOIN ndr_shipments s ON s.id = c.shipment_id
             JOIN ndr_incidents i ON i.id = c.incident_id
@@ -303,7 +304,7 @@ class Conversations:
             raise ConversationError(404)
         (
             tenant, ship, incident, contact, language, day, slot, revision, clarification_count,
-            awaiting, existing, handoff, sealed, active, kind, sealed_address, brand,
+            awaiting, existing, handoff, sealed, active, kind, sealed_address, brand, pending_clock,
         ) = row
         text = normalize(raw)
         verb = command(text)
@@ -342,7 +343,6 @@ class Conversations:
             return Turn(text=OUTCOME_COPY[language]["private"])
         await self._record(conn, conversation_id, "customer", raw)
         now = self.clock()
-        new_day, new_slot, ambiguous = parse_slot(text, now.astimezone(IST).date())
         requested = requested_outcomes(text)
         draft = AddressDraft.decode(self.cipher.decrypt(sealed_address)) if sealed_address else AddressDraft()
         updated_address = parse_address(raw, draft) if kind == "address_update" or "address_update" in requested else draft
@@ -351,6 +351,7 @@ class Conversations:
             for field in (updated_address.line1, updated_address.landmark):
                 if field:
                     policy_text = policy_text.replace(normalize(field), " ")
+        details = parse_slot(policy_text, now.astimezone(IST).date(), pending_clock)
         if contains(policy_text, ABUSE):
             await self._policy_event(conn, conversation_id, "policy_abuse_handoff")
             return await self._handoff(conn, conversation_id, language)
@@ -359,7 +360,7 @@ class Conversations:
             if verb in YES:
                 return Turn(action_id=existing)
             change = bool(requested - {kind}) or (
-                kind == "reattempt" and (new_day is not None or new_slot is not None)
+                kind == "reattempt" and details.mentioned
             ) or (kind == "address_update" and "address_update" in requested)
             if withdrew or change:
                 await self._withdraw_pending(conn, existing)
@@ -389,8 +390,8 @@ class Conversations:
             await self._proposal(conn, conversation_id, None, None, False, clarification_count)
             return await self._handoff(conn, conversation_id, language)
 
-        schedule = new_day is not None or new_slot is not None
-        if new_day is None and ("address_update" in requested or kind == "address_update"):
+        schedule = details.mentioned
+        if details.day is None and not details.day_problem and ("address_update" in requested or kind == "address_update"):
             schedule = False
         if len(requested) > 1 or (requested and schedule):
             await self._proposal(conn, conversation_id, None, None, False, clarification_count)
@@ -403,23 +404,36 @@ class Conversations:
         if selected in {"prepaid", "rto"}:
             await self._proposal(conn, conversation_id, None, None, True, 0, kind=selected)
             return Turn(text=OUTCOME_COPY[language][f"confirm_{selected}"])
-        if selected == "address_update" or (kind == "address_update" and not schedule and not ambiguous and verb not in YES):
+        if selected == "address_update" or (kind == "address_update" and not schedule and verb not in YES):
             misses = clarification_count + 1 if updated_address == draft else 0
             return await self._stage_address(conn, conversation_id, tenant, language, updated_address, misses)
 
-        if ambiguous or (new_day is not None and not valid_slot(new_day, new_slot, now)):
-            await self._proposal(conn, conversation_id, None, None, False, clarification_count)
-            return Turn(text=REPLIES[language]["invalid"])
         if schedule:
-            day, slot = new_day or day, new_slot or slot
-            if day is not None and not valid_slot(day, slot, now):
-                await self._proposal(conn, conversation_id, None, None, False, clarification_count)
-                return Turn(text=REPLIES[language]["invalid"])
-            complete = day is not None and slot is not None
-            await self._proposal(conn, conversation_id, day, slot, complete, 0)
-            if complete:
-                return Turn(text=self._summary(language, "confirm", day, slot))
-            return Turn(text=REPLIES[language]["day" if day is None else "slot"])
+            day = details.day or day
+            slot = details.slot or slot
+            question = details.time_question
+            pending = details.pending_clock
+            if question is None and details.slot is None and pending_clock is not None:
+                pending, question = pending_clock, "time_meridiem"
+            if question:
+                slot = None
+            if details.day_problem or (day is not None and not valid_slot(day, None, now)):
+                day = None
+                question = "invalid"
+            elif day is not None and not valid_slot(day, slot, now):
+                slot = None
+                question = "time_unavailable"
+            complete = day is not None and slot is not None and question is None
+            await self._proposal(conn, conversation_id, day, slot, complete, 0, pending_clock=pending)
+            if question is not None:
+                return Turn(text=REPLIES[language][question])
+            reply = (
+                self._summary(language, "confirm", day, slot) if complete
+                else REPLIES[language]["day" if day is None else "slot"]
+            )
+            if details.exact_time:
+                reply = REPLIES[language]["window_only"] + " " + reply
+            return Turn(text=reply)
 
         if verb in YES and awaiting:
             if kind == "reattempt" and not valid_slot(day, slot, now):
@@ -449,9 +463,25 @@ class Conversations:
             misses = 0 if draft.complete else clarification_count + 1
             return await self._stage_address(conn, conversation_id, tenant, language, draft, misses)
 
+        if kind == "reattempt" and not verb:
+            return Turn()
         clarification_count += 1
         if clarification_count >= 2:
             return await self._handoff(conn, conversation_id, language)
+        if kind == "reattempt":
+            if day is not None and not valid_slot(day, None, now):
+                day = None
+            if day is not None and not valid_slot(day, slot, now):
+                slot = None
+            complete = day is not None and slot is not None
+            await self._proposal(
+                conn, conversation_id, day, slot, complete, clarification_count, pending_clock=pending_clock,
+            )
+            reply = (
+                self._summary(language, "confirm", day, slot) if complete
+                else REPLIES[language]["day" if day is None else "time_meridiem" if pending_clock else "slot"]
+            )
+            return Turn(text=reply)
         await self._proposal(conn, conversation_id, None, None, False, clarification_count)
         return Turn(text=REPLIES[language]["day"])
 
@@ -668,17 +698,18 @@ class Conversations:
 
     async def _proposal(
         self, conn, conversation_id, day, slot, awaiting, clarifications,
-        *, kind: ActionKind = "reattempt", address: AddressDraft | None = None,
+        *, kind: ActionKind = "reattempt", address: AddressDraft | None = None, pending_clock: time | None = None,
     ) -> int:
         revision, = await (await conn.execute(
             """
             UPDATE conversations SET proposal_date = %s, proposal_slot = %s,
                 awaiting_confirmation = %s, clarification_count = %s,
-                proposal_revision = proposal_revision + 1, proposal_kind = %s, sealed_address_draft = %s
+                proposal_revision = proposal_revision + 1, proposal_kind = %s, sealed_address_draft = %s,
+                pending_clock = %s
             WHERE id = %s RETURNING proposal_revision
             """,
             (day, slot, awaiting, clarifications, kind,
-             self.cipher.encrypt(address.encode()) if address is not None else None, conversation_id),
+             self.cipher.encrypt(address.encode()) if address is not None else None, pending_clock, conversation_id),
         )).fetchone()
         return revision
 

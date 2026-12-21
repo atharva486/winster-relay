@@ -345,7 +345,7 @@ def test_address_rejects_bad_pin_and_writes_exactly_the_confirmed_correction(dat
                 transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
             ) as client:
                 case = await open_case(client, awb="en-address")
-                bad = await send(client, case, "Flat 001, Example Lane, near Cricket Ground, pincode 40002")
+                bad = await send(client, case, "New address: Flat 001, 23rd Avenue, near Cricket Ground, pincode 40002")
                 assert "six-digit" in bad.json()["messages"][0]["text"]
                 assert gateway.pin_checks == []
                 redirected = await send(client, case, "What is the cricket score today?")
@@ -360,7 +360,7 @@ def test_address_rejects_bad_pin_and_writes_exactly_the_confirmed_correction(dat
                 assert done.json() == {"messages": [{"text": "Your delivery address was updated."}]}
                 assert gateway.pin_checks == ["999999", "400021", "400021"]
                 assert list(gateway.bookings.values()) == [("address_update", {
-                    "awb": "en-address", "line1": "Flat 001, Example Lane",
+                    "awb": "en-address", "line1": "Flat 001, 23rd Avenue",
                     "landmark": "Cricket Ground", "pincode": "400021",
                 })]
 
@@ -518,5 +518,84 @@ def test_prepaid_and_return_require_a_second_affirmative_turn(database, language
                 accepted = await send(client, case, confirm)
                 assert accepted.status_code == 200 and accepted.json()["messages"]
                 assert list(gateway.bookings.values()) == [(kind, {"awb": awb})]
+
+    asyncio.run(run())
+
+
+def test_screenshot_hinglish_replay_keeps_the_date_through_clock_corrections(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client, awb="hinglish-first")
+
+                async def ask(text):
+                    response = await send(client, case, text)
+                    assert response.status_code == 200
+                    return [item["text"] for item in response.json()["messages"]]
+
+                assert await ask(".") == []
+                assert "subah" in (await ask("parso kar sakte hain"))[0].lower()
+                first = (await ask("3 baje shaam ke?"))[0]
+                assert "23-12-2026" in first and "dopahar" in first and "Exact time" in first
+
+                for text in ("nhi 9am ki kijiye", "parso 9am", "9am", "23 ko"):
+                    reply = (await ask(text))[0]
+                    assert "23-12-2026" in reply and "subah" in reply
+                    assert "confirm" in reply and gateway.writes == []
+
+                receipt = (await ask("haan theek hai"))[0]
+                assert "23-12-2026" in receipt and "subah" in receipt
+                assert list(gateway.bookings.values()) == [
+                    ("reattempt", {"awb": "hinglish-first", "date": "2026-12-23", "slot": "morning"}),
+                ]
+
+    asyncio.run(run())
+
+
+def test_customer_can_answer_an_am_pm_question_without_repeating_the_hour(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                prompt = (await send(client, case, "Tomorrow at 9")).json()["messages"][0]["text"]
+                assert "AM or PM" in prompt
+                summary = (await send(client, case, "AM")).json()["messages"][0]["text"]
+                assert "22-12-2026" in summary and "morning" in summary and gateway.writes == []
+                await send(client, case, "OK")
+                assert list(gateway.bookings.values()) == [
+                    ("reattempt", {"awb": "en-first", "date": "2026-12-22", "slot": "morning"}),
+                ]
+
+    asyncio.run(run())
+
+
+def test_out_of_window_date_correction_invalidates_prior_consent_target(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                await send(client, case, "Tomorrow morning")
+                unavailable = await send(client, case, "January 23rd at 9am")
+                assert "next three days" in unavailable.json()["messages"][0]["text"]
+                await send(client, case, "Yes")
+                assert gateway.writes == []
+                proposal = await send(client, case, "23/12 at 9am")
+                assert "23-12-2026" in proposal.json()["messages"][0]["text"]
+                await send(client, case, "Yes")
+                assert list(gateway.bookings.values()) == [
+                    ("reattempt", {"awb": "en-first", "date": "2026-12-23", "slot": "morning"}),
+                ]
 
     asyncio.run(run())
