@@ -13,6 +13,7 @@ PREPAID = (
 )
 RETURN = (
     "return it", "return the parcel", "cancel it", "cancel karo", "never ordered",
+    "didn't order", "did not order", "haven't ordered", "have not ordered", "not my order",
     "order hi nahi kiya", "wapas le jao", "वापस ले", "रद्द कीजिए", "ऑर्डर नहीं किया",
     "ரத்து செய்யுங்கள்", "திருப்பி அனுப்புங்கள்", "ஆர்டர் செய்யவில்லை",
 )

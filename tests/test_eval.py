@@ -345,9 +345,11 @@ def test_address_rejects_bad_pin_and_writes_exactly_the_confirmed_correction(dat
                 transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
             ) as client:
                 case = await open_case(client, awb="en-address")
-                bad = await send(client, case, "Flat 001, Example Lane, near Library, pincode 40002")
+                bad = await send(client, case, "Flat 001, Example Lane, near Cricket Ground, pincode 40002")
                 assert "six-digit" in bad.json()["messages"][0]["text"]
                 assert gateway.pin_checks == []
+                redirected = await send(client, case, "What is the cricket score today?")
+                assert "this delivery" in redirected.json()["messages"][0]["text"]
                 rejected = await send(client, case, "Sorry, 999999")
                 assert "isn't serviceable" in rejected.json()["messages"][0]["text"]
                 assert gateway.writes == []
@@ -359,8 +361,30 @@ def test_address_rejects_bad_pin_and_writes_exactly_the_confirmed_correction(dat
                 assert gateway.pin_checks == ["999999", "400021", "400021"]
                 assert list(gateway.bookings.values()) == [("address_update", {
                     "awb": "en-address", "line1": "Flat 001, Example Lane",
-                    "landmark": "Library", "pincode": "400021",
+                    "landmark": "Cricket Ground", "pincode": "400021",
                 })]
+
+    asyncio.run(run())
+
+
+def test_compound_stop_beats_return_and_redacts_sensitive_text(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            cipher = Fernet(Fernet.generate_key())
+            service = Conversations(connect, cipher, b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                result = await send(client, case, "Please stop messaging me, I didn't order this. My OTP is 123456.")
+                assert result.status_code == 200 and result.json() == {"messages": []}
+                assert [kind for _, kind, _ in gateway.writes] == ["opt_out"]
+            async with connect() as conn:
+                row = await (await conn.execute(
+                    "SELECT sealed_text FROM conversation_messages WHERE role = 'customer'"
+                )).fetchone()
+                assert cipher.decrypt(row[0]).decode() == "[payment credentials omitted]"
 
     asyncio.run(run())
 
@@ -422,7 +446,7 @@ def test_two_unhelpful_address_replies_route_to_desk(database):
                 transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
             ) as client:
                 case = await open_case(client, awb="en-address")
-                assert "house or flat" in (await send(client, case, "Who won the match?")).json()["messages"][0]["text"]
+                assert "this delivery" in (await send(client, case, "Who won the match?")).json()["messages"][0]["text"]
                 assert "delivery desk" in (await send(client, case, "What is the score?")).json()["messages"][0]["text"]
                 assert (await send(client, case, "Yes")).json() == {"messages": []}
                 assert gateway.pin_checks == gateway.writes == []

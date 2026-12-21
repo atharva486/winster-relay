@@ -8,6 +8,7 @@ import logging
 import os
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -74,31 +75,33 @@ class DemoGateway:
     @asynccontextmanager
     async def transport(self, key):
         async with httpx.AsyncClient(
-            base_url="https://simulator.invalid", transport=httpx.MockTransport(self.receive)
+            base_url="https://simulator.invalid", transport=httpx.MockTransport(partial(self.receive, api_key=key))
         ) as client:
             yield TmsTransport(
                 client, api_key=key, quota_secret=b"winster-synthetic-quota-key", acquire=self.quota.acquire,
             )
 
-    async def receive(self, request):
+    async def receive(self, request, *, api_key):
         name = request.url.path.rsplit("/", 1)[-1]
         if request.method == "GET":
             return httpx.Response(200, json={"serviceable": name in {"110016", "400021", "560038", "600020", "641012"}})
         key = request.headers["Idempotency-Key"]
         digest = hashlib.sha256(request.content).digest()
+        tenant_digest = hashlib.sha256(api_key.encode()).digest()
         async with self.connection() as conn, conn.transaction():
             inserted = await (await conn.execute(
                 """
-                INSERT INTO demo_tms_bookings (idempotency_key, kind, body_digest) VALUES (%s, %s, %s)
+                INSERT INTO demo_tms_bookings (idempotency_key, kind, body_digest, api_key_digest)
+                VALUES (%s, %s, %s, %s)
                 ON CONFLICT DO NOTHING RETURNING idempotency_key
                 """,
-                (key, name, digest),
+                (key, name, digest, tenant_digest),
             )).fetchone()
             if inserted is None:
                 original = await (await conn.execute(
-                    "SELECT kind, body_digest FROM demo_tms_bookings WHERE idempotency_key = %s", (key,)
+                    "SELECT kind, body_digest, api_key_digest FROM demo_tms_bookings WHERE idempotency_key = %s", (key,)
                 )).fetchone()
-                if original != (name, digest):
+                if original[:2] != (name, digest) or original[2] not in (None, tenant_digest):
                     return httpx.Response(409)
         if inserted and name == "reattempt":
             raise httpx.ReadError("Simulated lost response after booking", request=request)
@@ -132,9 +135,12 @@ async def migrate(connection):
             await conn.execute("INSERT INTO demo_schema_migrations VALUES (%s, %s)", (path.name, checksum))
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS demo_tms_bookings (
-                idempotency_key text PRIMARY KEY, kind text NOT NULL, body_digest bytea NOT NULL
+                idempotency_key text PRIMARY KEY, kind text NOT NULL, body_digest bytea NOT NULL,
+                api_key_digest bytea
             )
         """)
+        await conn.execute("ALTER TABLE demo_tms_bookings ADD COLUMN IF NOT EXISTS api_key_digest bytea")
+        await conn.execute("CREATE INDEX IF NOT EXISTS demo_tms_bookings_tenant ON demo_tms_bookings (api_key_digest)")
 
 
 def build_demo():

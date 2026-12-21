@@ -20,6 +20,7 @@ from dellivery.intake import NdrEvent, NdrIntake
 from dellivery.outcomes import (
     WITHDRAWALS, AddressDraft, contains_payment_credentials, parse_address, requested_outcomes,
 )
+from dellivery.policy import ABUSE, FINANCIAL, is_off_topic
 from dellivery.replies import OPENERS, OUTCOME_COPY, REPLIES
 from dellivery.scheduling import (
     IST, NO, SLOT_CLOSE, YES, command, contains, is_opt_out, language_for, normalize,
@@ -279,25 +280,26 @@ class Conversations:
         ) = row
         text = normalize(raw)
         verb = command(text)
-        stop = is_opt_out(verb)
+        stop = is_opt_out(text)
+        has_payment_credentials = contains_payment_credentials(text)
+        stored_text = "[payment credentials omitted]" if has_payment_credentials else raw
         opted_out, stop_action = await self._preference(conn, tenant, contact)
         if opted_out:
             return Turn(action_id=stop_action if stop else None, silence=True)
         if contact is None:
             return Turn(silence=True)
         if stop:
-            return await self._stop(conn, conversation_id, raw, tenant, ship, incident, contact, sealed)
+            return await self._stop(conn, conversation_id, stored_text, tenant, ship, incident, contact, sealed)
         if not active:
             return Turn(silence=True)
         if handoff:
-            display = "[payment credentials omitted]" if contains_payment_credentials(text) else raw
-            await self._record(conn, conversation_id, "customer", display)
+            await self._record(conn, conversation_id, "customer", stored_text)
             return Turn(silence=True)
 
         language = language_for(text, language)
         await conn.execute("UPDATE conversations SET language = %s WHERE id = %s", (language, conversation_id))
-        if contains_payment_credentials(text):
-            await self._record(conn, conversation_id, "customer", "[payment credentials omitted]")
+        if has_payment_credentials:
+            await self._record(conn, conversation_id, "customer", stored_text)
             if existing is None:
                 draft = AddressDraft.decode(self.cipher.decrypt(sealed_address)) if sealed_address else None
                 await self._proposal(conn, conversation_id, None, None, False, 0, kind=kind, address=draft)
@@ -306,12 +308,19 @@ class Conversations:
                 return await self._handoff(conn, conversation_id, language)
             return Turn(text=OUTCOME_COPY[language]["private"])
         await self._record(conn, conversation_id, "customer", raw)
-        if "stop wasting my time" in text:
-            return await self._handoff(conn, conversation_id, language)
-
         now = self.clock()
         new_day, new_slot, ambiguous = parse_slot(text, now.astimezone(IST).date())
         requested = requested_outcomes(text)
+        draft = AddressDraft.decode(self.cipher.decrypt(sealed_address)) if sealed_address else AddressDraft()
+        updated_address = parse_address(raw, draft) if kind == "address_update" or "address_update" in requested else draft
+        policy_text = text
+        if updated_address != draft:
+            for field in (updated_address.line1, updated_address.landmark):
+                if field:
+                    policy_text = policy_text.replace(normalize(field), " ")
+        if contains(policy_text, ABUSE):
+            await self._policy_event(conn, conversation_id, "policy_abuse_handoff")
+            return await self._handoff(conn, conversation_id, language)
         withdrew = verb in NO or contains(text, WITHDRAWALS)
         if existing is not None:
             if verb in YES:
@@ -324,9 +333,23 @@ class Conversations:
                 return await self._handoff(conn, conversation_id, language)
             return Turn(silence=True)
 
-        if contains(text, ("refund", "discount", "free delivery", "छूट", "रिफंड", "தள்ளுபடி")):
-            await self._proposal(conn, conversation_id, None, None, False, clarification_count)
+        if contains(policy_text, FINANCIAL):
+            await self._proposal(
+                conn, conversation_id, day, slot, False, clarification_count,
+                kind=kind, address=draft if kind == "address_update" else None,
+            )
+            await self._policy_event(conn, conversation_id, "policy_financial_declined")
             return Turn(text=REPLIES[language]["financial"])
+        if is_off_topic(policy_text):
+            await self._policy_event(conn, conversation_id, "policy_redirect")
+            misses = clarification_count + 1
+            if misses >= 2:
+                return await self._handoff(conn, conversation_id, language)
+            await self._proposal(
+                conn, conversation_id, day, slot, False, misses,
+                kind=kind, address=draft if kind == "address_update" else None,
+            )
+            return Turn(text=REPLIES[language]["redirect"])
         if withdrew:
             await self._proposal(conn, conversation_id, None, None, False, clarification_count)
             return await self._handoff(conn, conversation_id, language)
@@ -341,11 +364,9 @@ class Conversations:
         if selected in {"prepaid", "rto"}:
             await self._proposal(conn, conversation_id, None, None, True, 0, kind=selected)
             return Turn(text=OUTCOME_COPY[language][f"confirm_{selected}"])
-        draft = AddressDraft.decode(self.cipher.decrypt(sealed_address)) if sealed_address else AddressDraft()
         if selected == "address_update" or (kind == "address_update" and not schedule and not ambiguous and verb not in YES):
-            updated = parse_address(raw, draft)
-            misses = clarification_count + 1 if updated == draft else 0
-            return await self._stage_address(conn, conversation_id, tenant, language, updated, misses)
+            misses = clarification_count + 1 if updated_address == draft else 0
+            return await self._stage_address(conn, conversation_id, tenant, language, updated_address, misses)
 
         if ambiguous or (new_day is not None and not valid_slot(new_day, new_slot, now)):
             await self._proposal(conn, conversation_id, None, None, False, clarification_count)
@@ -554,10 +575,16 @@ class Conversations:
     async def _record(self, conn, conversation_id, role, text) -> None:
         await conn.execute(
             """
-            INSERT INTO conversation_messages (conversation_id, role, sealed_text)
-            VALUES (%s, %s, %s) ON CONFLICT DO NOTHING
+            INSERT INTO conversation_messages (conversation_id, role, sealed_text, created_at)
+            VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING
             """,
-            (conversation_id, role, self.cipher.encrypt(text.encode())),
+            (conversation_id, role, self.cipher.encrypt(text.encode()), self.clock()),
+        )
+
+    @staticmethod
+    async def _policy_event(conn, conversation_id, event) -> None:
+        await conn.execute(
+            "INSERT INTO desk_events (conversation_id, event) VALUES (%s, %s)", (conversation_id, event),
         )
 
     @staticmethod

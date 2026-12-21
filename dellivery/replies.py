@@ -13,6 +13,7 @@ REPLIES = {
         "done": "The delivery re-attempt is scheduled for {day} in the {slot}.",
         "handoff": "I'll flag this for the delivery desk.",
         "financial": "I can't offer refunds, discounts, or free delivery. I can help arrange another delivery attempt.",
+        "redirect": "I can help with this delivery. What would you like to change about it?",
         "morning": "morning", "afternoon": "afternoon", "evening": "evening",
     },
     "hinglish": {
@@ -27,6 +28,7 @@ REPLIES = {
         "done": "{day} ko {slot} mein dobara delivery schedule ho gayi hai.",
         "handoff": "Main yeh case delivery desk ko bhej raha hoon.",
         "financial": "Main refund, discount ya free delivery offer nahi kar sakta. Dobara delivery mein madad kar sakta hoon.",
+        "redirect": "Main is delivery mein madad kar sakta hoon. Aap kya badalna chahte hain?",
         "morning": "subah", "afternoon": "dopahar", "evening": "shaam",
     },
     "hi": {
@@ -41,6 +43,7 @@ REPLIES = {
         "done": "{day} को {slot} में दोबारा डिलीवरी तय हो गई है।",
         "handoff": "मैं आपका मामला डिलीवरी टीम को भेज रहा हूँ।",
         "financial": "मैं रिफंड, छूट या मुफ़्त डिलीवरी नहीं दे सकता। मैं दोबारा डिलीवरी में मदद कर सकता हूँ।",
+        "redirect": "मैं आपकी डिलीवरी में मदद कर सकता हूँ। आप इसमें क्या बदलना चाहते हैं?",
         "morning": "सुबह", "afternoon": "दोपहर", "evening": "शाम",
     },
     "ta": {
@@ -55,6 +58,7 @@ REPLIES = {
         "done": "{day} அன்று {slot} நேரத்தில் மீண்டும் விநியோகம் திட்டமிடப்பட்டுள்ளது.",
         "handoff": "விநியோகக் குழுவிடம் இதைத் தெரிவிக்கிறேன்.",
         "financial": "பணத்தைத் திருப்பித் தரவோ தள்ளுபடி அல்லது இலவச விநியோகம் வழங்கவோ முடியாது. மீண்டும் விநியோகிக்க உதவ முடியும்.",
+        "redirect": "இந்த விநியோகத்தில் உதவ முடியும். எதை மாற்ற விரும்புகிறீர்கள்?",
         "morning": "காலை", "afternoon": "மதியம்", "evening": "மாலை",
     },
 }

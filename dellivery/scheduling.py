@@ -27,7 +27,8 @@ STOP = {
     "stop contacting me", "stop texting me", "stop sending me messages",
     "don't message me", "dont message me", "do not message me", "message mat karo",
     "don't contact me", "do not contact me", "no more messages", "msg mat karo",
-    "mujhe message mat karo", "मैसेज मत करो", "मुझे मैसेज मत करो", "मुझे संदेश मत भेजो", "संदेश भेजना बंद करो",
+    "mujhe message mat karo", "stop bhejna band karo", "message bhejna band karo", "मैसेज मत करो",
+    "मुझे मैसेज मत करो", "मुझे संदेश मत भेजो", "संदेश भेजना बंद करो",
     "செய்தி அனுப்பாதீர்கள்", "எனக்கு செய்தி அனுப்ப வேண்டாம்",
 }
 
@@ -41,10 +42,19 @@ def command(text: str) -> str:
     return " ".join(re.sub(r"[,!.?।;:]+", " ", text).split())
 
 
-def is_opt_out(verb: str) -> bool:
-    for courtesy in ("please", "कृपया", "தயவுசெய்து"):
-        verb = verb.removeprefix(courtesy + " ").removesuffix(" " + courtesy)
-    return verb in STOP
+def is_opt_out(text: str) -> bool:
+    for clause in re.split(r"[,!.?।;:]+", text):
+        verb = command(clause)
+        for courtesy in ("please", "कृपया", "தயவுசெய்து"):
+            verb = verb.removeprefix(courtesy + " ").removesuffix(" " + courtesy)
+        if verb in STOP or any(
+            verb.startswith(phrase + " ") for phrase in (
+                "stop messaging me", "stop contacting me", "stop texting me",
+                "don't message me", "do not message me",
+            )
+        ):
+            return True
+    return False
 
 
 def contains(text: str, words: tuple[str, ...]) -> bool:

@@ -58,6 +58,17 @@ uv run --locked python -m dellivery.demo
 
 Open `http://127.0.0.1:8765/` and sign in as `Fatima` with the configured demo password. In the unreachable case, open its chat link, suggest tomorrow morning, change to afternoon, then confirm. The desk timeline shows one acknowledged booking after two send authorizations. The simulator makes no real shipment or messaging calls. External invitations, live TMS access, and public hosting remain pending.
 
+## Checkpoint 8 — Pilot evaluation
+
+The [public pilot pack](https://github.com/neeraj0786/aiopen-r2-datasets/releases/tag/dellivery-v1) can be replayed through the evaluator against a simulated TMS. The suite checks structured fields, TMS writes, and customer receipts. Silence, abuse, off-topic requests, and financial demands are scored against their expected handling. STOP is scored against the kickoff policy of immediate silence and an opt-out write.
+
+```sh
+DELLIVERY_TEST_DATABASE_URL=postgresql://localhost/dellivery_test \
+uv run --locked python -m dellivery.eval /path/to/dellivery_pack_v1.zip
+```
+
+The scorer emits aggregate JSON and deletes its temporary test schema. It reports the complete public regression and a deterministic template partition. Public examples informed development. Add `--allocated-cost-inr` to calculate cost per accepted recovery action. Cost per verified rescue requires actual delivery evidence.
+
 ## Run the checks
 
 Use Python 3.12 and uv.

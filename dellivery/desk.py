@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 
 from dellivery.conversations import ConversationError, Conversations
 from dellivery.outcomes import contains_payment_credentials
+from dellivery.policy import FINANCIAL
 from dellivery.scheduling import contains, normalize
 
 REMINDER = {
@@ -18,7 +19,6 @@ REMINDER = {
     "ta": "விநியோகத்தில் உதவி வேண்டுமா? வசதியானபோது இங்கே பதிலளிக்கவும்.",
 }
 CLOSED = ("resolved", "suppressed", "superseded")
-FINANCIAL = ("refund", "discount", "free delivery", "छूट", "रिफंड", "தள்ளுபடி")
 
 
 class Desk:
