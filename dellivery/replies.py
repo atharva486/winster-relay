@@ -14,6 +14,7 @@ REPLIES = {
         "handoff": "I'll flag this for the delivery desk.",
         "financial": "I can't offer refunds, discounts, or free delivery. I can help arrange another delivery attempt.",
         "redirect": "I can help with this delivery. What would you like to change about it?",
+        "options": "What would you like to change about this delivery?",
         "morning": "morning", "afternoon": "afternoon", "evening": "evening",
     },
     "hinglish": {
@@ -29,6 +30,7 @@ REPLIES = {
         "handoff": "Main yeh case delivery desk ko bhej raha hoon.",
         "financial": "Main refund, discount ya free delivery offer nahi kar sakta. Dobara delivery mein madad kar sakta hoon.",
         "redirect": "Main is delivery mein madad kar sakta hoon. Aap kya badalna chahte hain?",
+        "options": "Is delivery mein aap kya badalna chahte hain?",
         "morning": "subah", "afternoon": "dopahar", "evening": "shaam",
     },
     "hi": {
@@ -44,6 +46,7 @@ REPLIES = {
         "handoff": "मैं आपका मामला डिलीवरी टीम को भेज रहा हूँ।",
         "financial": "मैं रिफंड, छूट या मुफ़्त डिलीवरी नहीं दे सकता। मैं दोबारा डिलीवरी में मदद कर सकता हूँ।",
         "redirect": "मैं आपकी डिलीवरी में मदद कर सकता हूँ। आप इसमें क्या बदलना चाहते हैं?",
+        "options": "आप इस डिलीवरी में क्या बदलना चाहते हैं?",
         "morning": "सुबह", "afternoon": "दोपहर", "evening": "शाम",
     },
     "ta": {
@@ -59,6 +62,7 @@ REPLIES = {
         "handoff": "விநியோகக் குழுவிடம் இதைத் தெரிவிக்கிறேன்.",
         "financial": "பணத்தைத் திருப்பித் தரவோ தள்ளுபடி அல்லது இலவச விநியோகம் வழங்கவோ முடியாது. மீண்டும் விநியோகிக்க உதவ முடியும்.",
         "redirect": "இந்த விநியோகத்தில் உதவ முடியும். எதை மாற்ற விரும்புகிறீர்கள்?",
+        "options": "இந்த விநியோகத்தில் எதை மாற்ற விரும்புகிறீர்கள்?",
         "morning": "காலை", "afternoon": "மதியம்", "evening": "மாலை",
     },
 }
@@ -125,5 +129,33 @@ OUTCOME_COPY = {
         "done_rto": "அனுப்புநருக்குத் திருப்புவது உறுதிசெய்யப்பட்டது.",
         "choose": "முதலில் எந்த ஒரு மாற்றம் வேண்டும் என்று கூறவும்.",
         "private": "ஓடிபி, அட்டை எண் மற்றும் கட்டண பின்னைப் பகிர வேண்டாம். முகவரியை மாற்ற அஞ்சல் குறியீட்டை அனுப்பவும்.",
+    },
+}
+
+
+CONCISE_OPENERS = {
+    "en": {
+        "open": "Delivery missed. What day and slot work?",
+        "address": "Address issue. What needs correcting?",
+        "cod": "Payment wasn't collected. Try delivery again?",
+        "refused": "The parcel wasn't accepted. Still want delivery?",
+    },
+    "hinglish": {
+        "open": "Delivery miss hui. Kaunsa din aur slot theek hai?",
+        "address": "Address mein kya theek karna hai?",
+        "cod": "Payment nahi ho paayi. Dobara delivery chahiye?",
+        "refused": "Parcel accept nahi hua. Ab bhi delivery chahiye?",
+    },
+    "hi": {
+        "open": "डिलीवरी नहीं हुई। कौन-सा दिन और समय ठीक है?",
+        "address": "पते में क्या ठीक करना है?",
+        "cod": "भुगतान नहीं हो सका। दोबारा डिलीवरी चाहिए?",
+        "refused": "पार्सल स्वीकार नहीं हुआ। क्या डिलीवरी चाहिए?",
+    },
+    "ta": {
+        "open": "விநியோகம் தவறியது. எந்த நாளும் நேரமும் வசதி?",
+        "address": "முகவரியில் எதைத் திருத்த வேண்டும்?",
+        "cod": "பணம் பெற முடியவில்லை. மீண்டும் விநியோகிக்கவா?",
+        "refused": "பார்சல் ஏற்கப்படவில்லை. இன்னும் வேண்டுமா?",
     },
 }

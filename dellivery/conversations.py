@@ -16,12 +16,13 @@ from dellivery.actions import (
     ActionConflict, ActionKind, ActionNoLongerEligible, ActionStore, ClaimedAction,
     ConfirmedAction, dispatch_one,
 )
+from dellivery.brands import DEFAULT, BrandPolicy
 from dellivery.intake import NdrEvent, NdrIntake
 from dellivery.outcomes import (
     WITHDRAWALS, AddressDraft, contains_payment_credentials, parse_address, requested_outcomes,
 )
 from dellivery.policy import ABUSE, FINANCIAL, is_off_topic
-from dellivery.replies import OPENERS, OUTCOME_COPY, REPLIES
+from dellivery.replies import CONCISE_OPENERS, OPENERS, OUTCOME_COPY, REPLIES
 from dellivery.scheduling import (
     IST, NO, SLOT_CLOSE, YES, command, contains, is_opt_out, language_for, normalize,
     parse_slot, valid_slot,
@@ -67,14 +68,24 @@ class Conversations:
     def __init__(
         self, connection, cipher: Fernet, secret: bytes, gateway: Gateway,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *, brands: dict[str, BrandPolicy] | None = None,
     ) -> None:
         self.connection = connection
         self.cipher = cipher
         self.secret = secret
         self.gateway = gateway
         self.clock = clock
+        self.brands = brands or {}
         self.intake = NdrIntake(connection, cipher, secret)
         self.actions = ActionStore(connection, cipher, on_acknowledged=self._persist_receipt)
+
+    def policy_for(self, brand: str | None) -> BrandPolicy:
+        return self.brands.get((brand or "").strip().casefold(), DEFAULT)
+
+    def stored_brand(self, brand: str | None, sealed_context: bytes) -> str | None:
+        if brand is None and self.brands:
+            return json.loads(self.cipher.decrypt(sealed_context)).get("brand")
+        return brand
 
     def _hash(self, value: bytes) -> bytes:
         return hmac.digest(self.secret, value, "sha256")
@@ -111,8 +122,9 @@ class Conversations:
             if identity != contact_identity(json.loads(event.context)["customer"]):
                 raise ConversationError(409)
             digest = self._hash(tenant.bytes + identity.encode()) if identity is not None else None
-            language = customer.get("preferred_language")
-            language = language if language in REPLIES else "en"
+            policy = self.policy_for(context.get("brand"))
+            language = policy.opener_language(customer.get("preferred_language"))
+            blocked_language = language not in policy.languages
             if digest is not None:
                 await conn.execute(
                     "INSERT INTO contact_preferences (tenant_id, contact_digest) VALUES (%s, %s) "
@@ -128,25 +140,37 @@ class Conversations:
                 ON CONFLICT (tenant_id, incident_id) DO UPDATE SET incident_id = EXCLUDED.incident_id
                 RETURNING id
                 """,
-                (uuid4(), tenant, ship, incident, digest, language, digest is None,
+                (uuid4(), tenant, ship, incident, digest, language, digest is None or blocked_language,
                  "address_update" if context["reason_code"] == "ADDRESS_ISSUE" else "reattempt", evaluation),
             )).fetchone()
-            stored_contact, stored_language = await (await conn.execute(
-                "SELECT contact_digest, language FROM conversations WHERE id = %s", (conversation_id,)
+            stored_contact, stored_language, handoff = await (await conn.execute(
+                "SELECT contact_digest, language, handoff FROM conversations WHERE id = %s", (conversation_id,)
             )).fetchone()
             preference = await self._preference(conn, tenant, stored_contact)
-            if stored_contact is None or preference[0]:
+            if stored_contact is None or preference[0] or handoff:
+                return conversation_id, None
+            if stored_language not in policy.languages:
+                await self._handoff(conn, conversation_id, stored_language)
                 return conversation_id, None
 
             opener = await (await conn.execute(
-                "SELECT sealed_text FROM conversation_messages WHERE conversation_id = %s AND role = 'opener'",
+                "SELECT 1 FROM conversation_messages WHERE conversation_id = %s AND role = 'opener'",
                 (conversation_id,),
             )).fetchone()
-            if opener:
-                return conversation_id, self.cipher.decrypt(opener[0]).decode()
 
-            opener_text = REPLIES[stored_language][OPENERS.get(context["reason_code"], "open")]
-            await self._record(conn, conversation_id, "opener", opener_text)
+            opener_key = OPENERS.get(context["reason_code"], "open")
+            suggested = {"address": "address_update", "refused": "rto"}.get(opener_key, "reattempt")
+            if not policy.actions:
+                opener_text = (await self._handoff(conn, conversation_id, stored_language)).text
+            elif suggested not in policy.actions:
+                opener_text = REPLIES[stored_language]["options"]
+            else:
+                opener_text = (
+                    CONCISE_OPENERS[stored_language][opener_key] if policy.tone == "concise"
+                    else REPLIES[stored_language][opener_key]
+                )
+            if opener is None:
+                await self._record(conn, conversation_id, "opener", opener_text)
             return conversation_id, opener_text
 
     async def message(
@@ -175,28 +199,26 @@ class Conversations:
             return None
 
         async with self.connection() as conn, conn.transaction():
-            tenant, contact, language, day, slot, active, handoff, kind = await (await conn.execute(
+            tenant, contact, language, day, slot, active, handoff, kind, brand, sealed = await (await conn.execute(
                 """
                 SELECT c.tenant_id, c.contact_digest, c.language, c.proposal_date,
                        c.proposal_slot, s.active_incident_id = c.incident_id, c.handoff,
-                       c.proposal_kind
+                       c.proposal_kind, i.brand, i.sealed_context
                 FROM conversations c JOIN ndr_shipments s ON s.id = c.shipment_id
+                JOIN ndr_incidents i ON i.id = c.incident_id
                 WHERE c.id = %s FOR UPDATE OF c
                 """,
                 (conversation_id,),
             )).fetchone()
             if (await self._preference(conn, tenant, contact))[0] or not active or handoff:
                 return None
+            if language not in self.policy_for(self.stored_brand(brand, sealed)).languages:
+                await self._brand_language_handoff(conn, conversation_id, language)
+                return None
             if status != "acknowledged":
                 reply = (await self._handoff(conn, conversation_id, language)).text
                 await self._record(conn, conversation_id, "agent", reply)
                 return reply
-            saved = await (await conn.execute(
-                "SELECT sealed_text FROM conversation_messages WHERE conversation_id = %s AND role = 'receipt'",
-                (conversation_id,),
-            )).fetchone()
-            if saved is not None:
-                return self.cipher.decrypt(saved[0]).decode()
             reply = self._receipt(language, kind, day, slot)
             await self._record(conn, conversation_id, "receipt", reply)
             return reply
@@ -206,16 +228,21 @@ class Conversations:
             return
         row = await (await conn.execute(
             """
-            SELECT c.id, c.contact_digest, c.language, c.proposal_date, c.proposal_slot
+            SELECT c.id, c.contact_digest, c.language, c.proposal_date, c.proposal_slot,
+                   i.brand, i.sealed_context
             FROM conversations c JOIN ndr_shipments s ON s.active_incident_id = c.incident_id
+            JOIN ndr_incidents i ON i.id = c.incident_id
             WHERE c.tenant_id = %s AND c.action_id = %s AND NOT c.handoff FOR UPDATE OF c
             """,
             (claim.tenant_id, claim.id),
         )).fetchone()
         if row is None:
             return
-        conversation_id, contact, language, day, slot = row
+        conversation_id, contact, language, day, slot, brand, sealed = row
         if contact is not None and not (await self._preference(conn, claim.tenant_id, contact))[0]:
+            if language not in self.policy_for(self.stored_brand(brand, sealed)).languages:
+                await self._brand_language_handoff(conn, conversation_id, language)
+                return
             await self._record(conn, conversation_id, "receipt", self._receipt(language, claim.kind, day, slot))
 
     def _receipt(self, language, kind, day, slot) -> str:
@@ -264,7 +291,7 @@ class Conversations:
             SELECT c.tenant_id, c.shipment_id, c.incident_id, c.contact_digest, c.language,
                    c.proposal_date, c.proposal_slot, c.proposal_revision, c.clarification_count,
                    c.awaiting_confirmation, c.action_id, c.handoff, i.sealed_context,
-                   s.active_incident_id = c.incident_id, c.proposal_kind, c.sealed_address_draft
+                   s.active_incident_id = c.incident_id, c.proposal_kind, c.sealed_address_draft, i.brand
             FROM conversations c
             JOIN ndr_shipments s ON s.id = c.shipment_id
             JOIN ndr_incidents i ON i.id = c.incident_id
@@ -276,7 +303,7 @@ class Conversations:
             raise ConversationError(404)
         (
             tenant, ship, incident, contact, language, day, slot, revision, clarification_count,
-            awaiting, existing, handoff, sealed, active, kind, sealed_address,
+            awaiting, existing, handoff, sealed, active, kind, sealed_address, brand,
         ) = row
         text = normalize(raw)
         verb = command(text)
@@ -296,7 +323,13 @@ class Conversations:
             await self._record(conn, conversation_id, "customer", stored_text)
             return Turn(silence=True)
 
-        language = language_for(text, language)
+        policy = self.policy_for(self.stored_brand(brand, sealed))
+        detected = language_for(text, language)
+        if detected not in policy.languages:
+            await self._record(conn, conversation_id, "customer", stored_text)
+            await self._brand_language_handoff(conn, conversation_id, language)
+            return Turn(silence=True)
+        language = detected
         await conn.execute("UPDATE conversations SET language = %s WHERE id = %s", (language, conversation_id))
         if has_payment_credentials:
             await self._record(conn, conversation_id, "customer", stored_text)
@@ -339,6 +372,8 @@ class Conversations:
                 kind=kind, address=draft if kind == "address_update" else None,
             )
             await self._policy_event(conn, conversation_id, "policy_financial_declined")
+            if "reattempt" not in policy.actions:
+                return await self._handoff(conn, conversation_id, language)
             return Turn(text=REPLIES[language]["financial"])
         if is_off_topic(policy_text):
             await self._policy_event(conn, conversation_id, "policy_redirect")
@@ -361,6 +396,10 @@ class Conversations:
             await self._proposal(conn, conversation_id, None, None, False, clarification_count)
             return Turn(text=OUTCOME_COPY[language]["choose"])
         selected = next(iter(requested), None)
+        intended = selected or ("reattempt" if schedule else kind)
+        if intended not in policy.actions:
+            await self._policy_event(conn, conversation_id, "brand_action_handoff")
+            return await self._handoff(conn, conversation_id, language)
         if selected in {"prepaid", "rto"}:
             await self._proposal(conn, conversation_id, None, None, True, 0, kind=selected)
             return Turn(text=OUTCOME_COPY[language][f"confirm_{selected}"])
@@ -444,26 +483,16 @@ class Conversations:
         return Turn(text=OUTCOME_COPY[language][missing])
 
     async def _check_address(self, conversation_id: UUID, check: PinCheck) -> str | None:
+        async with self.connection() as conn, conn.transaction():
+            pending, blocked_reply = await self._pending_address(conn, conversation_id, check)
+            if pending is None:
+                return blocked_reply
         accepted = await self.gateway.pin_serviceable(await self._api_key(check.tenant), check.pincode)
         async with self.connection() as conn, conn.transaction():
-            row = await (await conn.execute(
-                """
-                SELECT c.contact_digest, c.language, c.sealed_address_draft
-                FROM conversations c JOIN ndr_shipments s ON s.id = c.shipment_id
-                WHERE c.id = %s AND c.tenant_id = %s AND c.proposal_revision = %s
-                  AND c.proposal_kind = 'address_update' AND c.action_id IS NULL AND NOT c.handoff
-                  AND NOT c.awaiting_confirmation
-                  AND s.active_incident_id = c.incident_id
-                FOR UPDATE OF c
-                """,
-                (conversation_id, check.tenant, check.revision),
-            )).fetchone()
-            if row is None:
-                return None
-            contact, language, sealed = row
-            if (await self._preference(conn, check.tenant, contact))[0]:
-                return None
-            draft = AddressDraft.decode(self.cipher.decrypt(sealed))
+            pending, blocked_reply = await self._pending_address(conn, conversation_id, check)
+            if pending is None:
+                return blocked_reply
+            language, draft = pending
             if accepted:
                 await conn.execute(
                     "UPDATE conversations SET awaiting_confirmation = true WHERE id = %s", (conversation_id,)
@@ -477,6 +506,35 @@ class Conversations:
                 reply = OUTCOME_COPY[language]["pin_rejected"]
             await self._record(conn, conversation_id, "agent", reply)
             return reply
+
+    async def _pending_address(self, conn, conversation_id, check: PinCheck):
+        row = await (await conn.execute(
+            """
+            SELECT c.contact_digest, c.language, c.sealed_address_draft, i.brand, i.sealed_context
+            FROM conversations c JOIN ndr_shipments s ON s.id = c.shipment_id
+            JOIN ndr_incidents i ON i.id = c.incident_id
+            WHERE c.id = %s AND c.tenant_id = %s AND c.proposal_revision = %s
+              AND c.proposal_kind = 'address_update' AND c.action_id IS NULL AND NOT c.handoff
+              AND NOT c.awaiting_confirmation AND s.active_incident_id = c.incident_id
+            FOR UPDATE OF c
+            """,
+            (conversation_id, check.tenant, check.revision),
+        )).fetchone()
+        if row is None:
+            return None, None
+        contact, language, sealed_address, brand, sealed_context = row
+        if (await self._preference(conn, check.tenant, contact))[0]:
+            return None, None
+        policy = self.policy_for(self.stored_brand(brand, sealed_context))
+        if language not in policy.languages:
+            await self._brand_language_handoff(conn, conversation_id, language)
+            return None, None
+        if "address_update" not in policy.actions:
+            await self._policy_event(conn, conversation_id, "brand_action_handoff")
+            reply = (await self._handoff(conn, conversation_id, language)).text
+            await self._record(conn, conversation_id, "agent", reply)
+            return None, reply
+        return (language, AddressDraft.decode(self.cipher.decrypt(sealed_address))), None
 
     @staticmethod
     async def _handoff(conn, conversation_id, language) -> Turn:
@@ -529,9 +587,11 @@ class Conversations:
         async with self.connection() as conn, conn.transaction():
             row = await (await conn.execute(
                 """
-                SELECT a.tenant_id, c.contact_digest, s.active_incident_id = a.incident_id, c.handoff
+                SELECT a.tenant_id, c.contact_digest, s.active_incident_id = a.incident_id, c.handoff,
+                       i.brand, c.language, i.sealed_context
                 FROM tms_actions a JOIN ndr_shipments s ON s.id = a.shipment_id
                 JOIN conversations c ON c.tenant_id = a.tenant_id AND c.incident_id = a.incident_id
+                JOIN ndr_incidents i ON i.id = c.incident_id
                 WHERE a.id = %s AND a.claim_no = %s AND a.status = 'dispatching'
                     AND a.lease_until > clock_timestamp()
                 FOR SHARE OF a, s, c
@@ -540,8 +600,11 @@ class Conversations:
             )).fetchone()
             if row is None:
                 return False
-            tenant, contact, active, handoff = row
+            tenant, contact, active, handoff, brand, language, sealed = row
             if claim.kind != "opt_out":
+                policy = self.policy_for(self.stored_brand(brand, sealed))
+                if claim.kind not in policy.actions or language not in policy.languages:
+                    return False
                 if handoff or not active or contact is None or (await self._preference(conn, tenant, contact))[0]:
                     return False
             if claim.kind == "reattempt":
@@ -586,6 +649,10 @@ class Conversations:
         await conn.execute(
             "INSERT INTO desk_events (conversation_id, event) VALUES (%s, %s)", (conversation_id, event),
         )
+
+    async def _brand_language_handoff(self, conn, conversation_id, language) -> None:
+        await self._policy_event(conn, conversation_id, "brand_language_handoff")
+        await self._handoff(conn, conversation_id, language)
 
     @staticmethod
     async def _preference(conn, tenant, contact) -> tuple[bool, UUID | None]:

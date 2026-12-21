@@ -19,6 +19,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from dellivery.actions import dispatch_one
 from dellivery.api import create_app
+from dellivery.brands import parse_brand_policies
 from dellivery.conversations import Conversations
 from dellivery.customer_chat import CustomerChat
 from dellivery.desk import Desk
@@ -154,7 +155,10 @@ def build_demo():
     pool = AsyncConnectionPool(dsn, min_size=4, max_size=16, timeout=5, kwargs={"autocommit": True}, open=False)
     connection = pool.connection
     cipher = Fernet(base64.urlsafe_b64encode(hmac.digest(secret, b"demo-encryption", "sha256")))
-    service = Conversations(connection, cipher, hmac.digest(secret, b"demo-identity", "sha256"), DemoGateway(connection))
+    service = Conversations(
+        connection, cipher, hmac.digest(secret, b"demo-identity", "sha256"), DemoGateway(connection),
+        brands=parse_brand_policies(os.getenv("WINSTER_BRAND_POLICIES")),
+    )
     desk = Desk(service, service.tenant_for_key(DEMO_KEY))
     app = create_app(
         service, desk_config=(desk, DeskAccess("Fatima", password, secure_cookie=False)),

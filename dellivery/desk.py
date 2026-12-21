@@ -18,6 +18,12 @@ REMINDER = {
     "hi": "क्या आपको डिलीवरी में मदद चाहिए? सुविधा होने पर यहाँ जवाब दें।",
     "ta": "விநியோகத்தில் உதவி வேண்டுமா? வசதியானபோது இங்கே பதிலளிக்கவும்.",
 }
+CONCISE_REMINDER = {
+    "en": "Need help with this delivery? Reply here.",
+    "hinglish": "Delivery ke liye madad chahiye? Yahin reply karein.",
+    "hi": "डिलीवरी में मदद चाहिए? यहाँ जवाब दें।",
+    "ta": "விநியோகத்தில் உதவி வேண்டுமா? இங்கே பதிலளிக்கவும்.",
+}
 CLOSED = ("resolved", "suppressed", "superseded")
 
 
@@ -231,7 +237,7 @@ class Desk:
                 WITH tick AS (
                     SELECT %s::timestamptz AS now, %s::interval AS handoff, %s::interval AS reminder
                 )
-                SELECT c.id, c.language, c.contact_digest
+                SELECT c.id, c.language, c.contact_digest, i.brand, i.sealed_context
                 FROM conversations c
                 JOIN ndr_incidents i ON i.id = c.incident_id
                 JOIN ndr_shipments s ON s.active_incident_id = c.incident_id
@@ -253,7 +259,7 @@ class Desk:
                 """,
                 (now, self.handoff_after, self.reminder_after, self.tenant_id),
             )).fetchall()
-            for conversation_id, language, contact in candidates:
+            for conversation_id, language, contact, brand, sealed in candidates:
                 if (await self.conversations._preference(conn, self.tenant_id, contact))[0]:
                     continue
                 # A customer message may commit after the candidate statement's snapshot.
@@ -271,15 +277,18 @@ class Desk:
                 )).fetchone()
                 if opener is None:
                     continue
-                if (replied or opener) + self.handoff_after <= now:
+                policy = self.conversations.policy_for(self.conversations.stored_brand(brand, sealed))
+                if language not in policy.languages or (replied or opener) + self.handoff_after <= now:
                     await self.conversations._handoff(conn, conversation_id, language)
+                    event = "brand_language_handoff" if language not in policy.languages else "idle_handoff"
                     await conn.execute(
-                        "INSERT INTO desk_events (conversation_id, event) VALUES (%s, 'idle_handoff')",
-                        (conversation_id,),
+                        "INSERT INTO desk_events (conversation_id, event) VALUES (%s, %s)",
+                        (conversation_id, event),
                     )
                     counts["handed_off"] += 1
                 elif replied is None and reminders == 0 and opener + self.reminder_after <= now:
-                    await self.conversations._record(conn, conversation_id, "reminder", REMINDER[language])
+                    copy = CONCISE_REMINDER if policy.tone == "concise" else REMINDER
+                    await self.conversations._record(conn, conversation_id, "reminder", copy[language])
                     counts["reminded"] += 1
         return counts
 

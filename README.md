@@ -94,6 +94,10 @@ uv run --locked python -m dellivery.benchmark /path/to/dellivery_pack_v1.zip
 
 The recorded local run completed all 60 requests and imported all 2,000 events. Desk p95 was 225 ms and local-turn p95 was 358 ms. The run used ASGI transport and a simulated feed. Live TMS latency, throttling, and production capacity need separate measurement.
 
+## Checkpoint 10 — Brand policies
+
+Pass `WINSTER_BRAND_POLICIES` as JSON keyed by brand name. For example, `{"Monsoon Goods":{"tone":"concise","actions":["address_update","reattempt"],"languages":["ta","en"]}}` enables concise outreach, address correction, and re-attempts in Tamil and English for that brand. Default policy supports all four scripts and all delivery actions. The service rechecks each brand's policy before a write. STOP always takes priority.
+
 ## Run the checks
 
 Use Python 3.12 and uv.
