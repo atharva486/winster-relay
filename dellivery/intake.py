@@ -73,6 +73,19 @@ class NdrIntake:
             self._identity_secret, tenant.bytes + kind + value.encode(), "sha256"
         )
 
+    async def resolve_incident(
+        self, conn: AsyncConnection, tenant: UUID, event: NdrEvent
+    ) -> tuple[UUID, UUID, UUID | None, bytes]:
+        return await (await conn.execute(
+            """
+            SELECT i.shipment_id, i.id, s.active_incident_id, i.sealed_context
+            FROM ndr_incidents i JOIN ndr_shipments s ON s.id = i.shipment_id
+            WHERE i.tenant_id = %s AND i.ndr_digest = %s
+            FOR UPDATE OF s
+            """,
+            (tenant, self._digest(tenant, b"ndr:", event.external_id)),
+        )).fetchone()
+
     async def ingest(self, conn: AsyncConnection, tenant: UUID, event: NdrEvent, *, historical: bool) -> bool:
         async with conn.transaction():
             awb = self._digest(tenant, b"awb:", event.awb)

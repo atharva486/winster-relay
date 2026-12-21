@@ -30,6 +30,10 @@ class TmsWriteUncertain(TmsError):
     """A write may have committed. Preserve its key and reconcile."""
 
 
+class TmsDispatchBlocked(TmsError):
+    """Local authorization rejected the write before any transmission."""
+
+
 class TmsPaginationError(TmsError):
     """The adapter returned an unsafe continuation."""
 
@@ -79,6 +83,7 @@ class TmsTransport:
         *,
         previously_dispatched: bool = False,
         timeout: float = 30,
+        authorize: Callable[[], Awaitable[bool]] | None = None,
     ) -> httpx.Response:
         if method not in {"POST", "PUT", "PATCH", "DELETE"}:
             raise ValueError("Unsupported TMS write method")
@@ -88,6 +93,7 @@ class TmsTransport:
             timeout=timeout,
             write=write,
             previously_dispatched=previously_dispatched,
+            authorize=authorize,
         )
 
     async def _request(
@@ -99,6 +105,7 @@ class TmsTransport:
         background: bool = False,
         write: Write | None = None,
         previously_dispatched: bool = False,
+        authorize: Callable[[], Awaitable[bool]] | None = None,
     ) -> httpx.Response:
         target = urlsplit(path)
         if not path.startswith("/") or path.startswith("//") or target.netloc or target.scheme:
@@ -120,6 +127,10 @@ class TmsTransport:
             try:
                 async with asyncio.timeout_at(attempt_deadline):
                     await self._acquire(self._key_digest, background=background)
+                    if authorize is not None and not await authorize():
+                        if uncertain:
+                            break
+                        raise TmsDispatchBlocked("Write is no longer eligible for dispatch")
                     if loop.time() >= attempt_deadline or (uncertain and not _can_replay(write)):
                         break
                     # Once a mutation leaves the process, a missing result is ambiguous.

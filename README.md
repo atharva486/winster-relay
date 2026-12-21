@@ -20,7 +20,13 @@ The intake scanner commits each feed page to PostgreSQL. Stable cursors can resu
 
 The newest attempt controls shipment write eligibility. A later NDR cancels an unsent action from an earlier incident when the worker checks it. An expired claim that may already have reached the TMS goes to reconciliation. Tied latest incidents are held for review until a newer attempt establishes a current incident. Consent writes remain eligible across supersession.
 
-The local verification imported 2,000 records from the pilot pack and added zero duplicates when it replayed all 40 pages. Live sandbox mapping, the periodic poll scheduler, and the conversation entry point are pending.
+The local verification imported 2,000 records from the pilot pack and added zero duplicates when it replayed all 40 pages. Live sandbox mapping and the periodic poll scheduler are pending.
+
+## Checkpoint 4 — Evaluator conversations
+
+The FastAPI app factory exposes both evaluator routes when `ENABLE_EVAL_HOOKS=true`. It takes a gateway dependency so the tests can run through the real API, PostgreSQL, and write-back worker using a simulated TMS. Keep the flag disabled until a deployment has a verified live gateway.
+
+This slice supports a confirmed re-attempt in English, Hinglish, Hindi, and Tamil. Changing the day or slot requires a fresh confirmation. After STOP the tenant stops sending messages to that contact across incidents and queues one opt-out write. Credentials and transcripts are encrypted. Address changes, prepaid, confirmed returns, desk takeover, reminders, and the browser chat are pending.
 
 ## Run the checks
 
@@ -37,4 +43,4 @@ For the database tests, point `DELLIVERY_TEST_DATABASE_URL` at a disposable Post
 DELLIVERY_TEST_DATABASE_URL=postgresql://localhost/dellivery_test uv run --locked pytest -q
 ```
 
-The next checkpoint adds the conversation state and the exact evaluator routes that use it.
+To see the evaluator slice in isolation with the test database set, run `uv run --locked pytest -q tests/test_eval.py`.

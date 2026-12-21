@@ -12,14 +12,18 @@ from cryptography.fernet import Fernet, InvalidToken
 from psycopg import AsyncConnection, errors
 from psycopg.pq import TransactionStatus
 
-from dellivery.tms import TmsRejected, TmsUnavailable, TmsWriteUncertain, Write
+from dellivery.tms import TmsDispatchBlocked, TmsRejected, TmsUnavailable, TmsWriteUncertain, Write
 
 ActionKind = Literal["reattempt", "address_update", "prepaid", "rto", "opt_out"]
-DispatchOutcome = Literal["acknowledged", "rejected", "reconcile", "queued"]
+DispatchOutcome = Literal["acknowledged", "rejected", "reconcile", "queued", "cancelled"]
 
 
 class ActionConflict(Exception):
     """An existing action must be used or resolved before proceeding."""
+
+
+class ActionNoLongerEligible(Exception):
+    """A local business rule blocks a previously confirmed write."""
 
 
 @dataclass(frozen=True)
@@ -107,7 +111,7 @@ class ActionStore:
             raise ActionConflict("An existing confirmation has different action details")
         return action_id
 
-    async def claim(self) -> ClaimedAction | None:
+    async def claim(self, action_id: UUID | None = None) -> ClaimedAction | None:
         while True:
             async with self._connection() as conn, conn.transaction():
                 row = await (await conn.execute(
@@ -115,15 +119,24 @@ class ActionStore:
                     WITH candidate AS (
                         SELECT a.id, a.first_dispatched_at IS NOT NULL AS previously_dispatched,
                                CASE
-                                   WHEN a.kind = 'opt_out' OR s.active_incident_id = a.incident_id
+                                   WHEN a.kind = 'opt_out' OR (
+                                       s.active_incident_id = a.incident_id AND NOT EXISTS (
+                                           SELECT 1 FROM conversations c
+                                           JOIN contact_preferences p ON p.tenant_id = c.tenant_id
+                                               AND p.contact_digest = c.contact_digest
+                                           WHERE c.tenant_id = a.tenant_id AND c.incident_id = a.incident_id
+                                               AND p.opted_out
+                                       )
+                                   )
                                        THEN 'dispatching'
                                    WHEN a.first_dispatched_at IS NOT NULL THEN 'reconcile'
                                    ELSE 'cancelled'
                                END AS next_status
                         FROM tms_actions AS a
                         JOIN ndr_shipments AS s ON s.tenant_id = a.tenant_id AND s.id = a.shipment_id
-                        WHERE (a.status = 'queued' AND a.available_at <= clock_timestamp())
-                           OR (a.status = 'dispatching' AND a.lease_until <= clock_timestamp())
+                        WHERE (a.status = 'queued' AND a.available_at <= clock_timestamp()
+                            OR a.status = 'dispatching' AND a.lease_until <= clock_timestamp())
+                            AND (%(id)s::uuid IS NULL OR a.id = %(id)s)
                         ORDER BY (a.kind = 'opt_out') DESC, COALESCE(a.lease_until, a.available_at), a.id
                         LIMIT 1 FOR UPDATE OF a, s SKIP LOCKED
                     )
@@ -141,7 +154,8 @@ class ActionStore:
                               a.claim_no, candidate.previously_dispatched,
                               a.first_dispatched_at + a.replay_window_seconds * INTERVAL '1 second',
                               a.encrypted_body
-                    """
+                    """,
+                    {"id": action_id},
                 )).fetchone()
                 if row is None:
                     return None
@@ -180,9 +194,10 @@ class ActionStore:
 async def dispatch_one(
     store: ActionStore,
     send: Callable[[ClaimedAction, Write], Awaitable[None]],
+    *, action_id: UUID | None = None,
 ) -> bool:
     """Send one claim. The adapter returns only after authoritative acknowledgement."""
-    claim = await store.claim()
+    claim = await store.claim(action_id)
     if claim is None:
         return False
 
@@ -198,8 +213,10 @@ async def dispatch_one(
         async with asyncio.timeout(timeout):
             await send(claim, store.open_write(claim))
         outcome = "acknowledged"
-    except TmsRejected:
+    except (TmsRejected, ActionNoLongerEligible):
         outcome = "reconcile" if claim.previously_dispatched else "rejected"
+    except TmsDispatchBlocked:
+        outcome = "reconcile" if claim.previously_dispatched else "cancelled"
     except TmsUnavailable:
         outcome = "reconcile" if claim.previously_dispatched else "queued"
     except (TmsWriteUncertain, InvalidToken, TimeoutError):

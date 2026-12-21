@@ -1,0 +1,328 @@
+import asyncio
+import json
+from dataclasses import replace
+from datetime import UTC, datetime
+from urllib.parse import urlencode
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+
+from dellivery.api import create_app
+from dellivery.conversations import Conversations
+from dellivery.intake import NdrEvent
+from dellivery.quota import PostgresQuota
+from dellivery.tms import TmsTransport, TmsUnavailable
+
+NOW = datetime(2026, 12, 21, 4, tzinfo=UTC)
+START = "/api/eval/conversations"
+
+
+class FixtureGateway:
+    replay_window_seconds = 120
+
+    def __init__(self, connect):
+        self.quota = PostgresQuota(connect)
+        self.bookings = {}
+        self.writes = []
+        self.block_reattempt = False
+        self.pause_attempt = None
+        self.paused = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    async def find_ndr(self, awb, api_key):
+        if awb == "missing":
+            return None
+        slot_language = awb.split("-")[0]
+        return NdrEvent.from_pilot({
+            "awb": awb, "ndr_id": "ndr-" + awb, "attempt_no": 1,
+            "attempted_at": NOW.isoformat(), "reason_code": "CUSTOMER_NOT_REACHABLE",
+            "brand": "Fixture", "courier_remark": "No answer", "payment_mode": "COD",
+            "cod_amount": 700, "address": {},
+            "customer": {
+                "preferred_language": slot_language,
+                "phone": "+91 99999-00000" if awb.endswith("second") else "9999900000",
+            },
+        })
+
+    async def send(self, api_key, kind, write, *, previously_dispatched, authorize):
+        if self.block_reattempt and kind == "reattempt":
+            raise TmsUnavailable("fixture quota deadline")
+        attempt = 0
+
+        async def acquire(digest, *, background):
+            nonlocal attempt
+            await self.quota.acquire(digest, background=background)
+            attempt += 1
+            if kind == "reattempt" and self.pause_attempt == attempt:
+                self.paused.set()
+                await self.resume.wait()
+
+        async with httpx.AsyncClient(
+            base_url="https://tms.invalid", transport=httpx.MockTransport(self.receive)
+        ) as client:
+            transport = TmsTransport(
+                client, api_key=api_key, quota_secret=b"fixture-quota-secret",
+                acquire=acquire,
+            )
+            reply = await transport.write(
+                "POST", "/fixture/action?" + urlencode({"kind": kind}), write,
+                previously_dispatched=previously_dispatched, authorize=authorize,
+            )
+            assert reply.json() == {"accepted": True}
+
+    def receive(self, request):
+        key = request.headers["Idempotency-Key"]
+        kind = request.url.params["kind"]
+        self.writes.append((key, kind, request.content))
+        if key not in self.bookings:
+            self.bookings[key] = (kind, json.loads(request.content))
+            if kind == "reattempt":
+                raise httpx.ReadError("fixture dropped response after accepting write", request=request)
+        return httpx.Response(200, json={"accepted": True})
+
+
+@pytest.fixture(autouse=True)
+def remove_transport_jitter(monkeypatch):
+    monkeypatch.setattr("dellivery.tms.random.uniform", lambda low, high: 0)
+
+
+async def open_case(client, awb="en-first", key="fixture-tenant"):
+    response = await client.post(START, json={"awb": awb, "tms_api_key": key})
+    assert response.status_code == 200
+    assert set(response.json()) == {"conversation_id", "messages"}
+    return response.json()
+
+
+async def send(client, case, text):
+    return await client.post(f"{START}/{case['conversation_id']}/messages", json={"text": text})
+
+
+def test_eval_disabled_and_validation_does_not_echo_secrets(monkeypatch):
+    async def run():
+        monkeypatch.delenv("ENABLE_EVAL_HOOKS", raising=False)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(None)), base_url="http://test"
+        ) as client:
+            assert (await client.post(START, json={})).status_code == 404
+
+        monkeypatch.setenv("ENABLE_EVAL_HOOKS", "true")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(None)), base_url="http://test"
+        ) as client:
+            bad = await client.post(START, json={"awb": "", "tms_api_key": "private-fixture-token"})
+            assert bad.status_code == 422
+            assert "private-fixture-token" not in bad.text
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "language,initial,correction,confirmation,display_slot",
+    [
+        ("en", "Tomorrow morning please", "yes, but afternoon", "Yes, correct", "afternoon"),
+        ("hinglish", "Kal subah bhej do", "Haan, par dopahar", "Haan sahi hai", "dopahar"),
+        ("hi", "कल सुबह भेज दीजिए", "हाँ, लेकिन दोपहर", "हाँ, सही है", "दोपहर"),
+        ("ta", "நாளை காலை வாருங்கள்", "ஆம், ஆனால் மதியம்", "ஆம், சரி", "மதியம்"),
+    ],
+)
+def test_eval_confirms_latest_slot_with_one_booking(
+    database, language, initial, correction, confirmation, display_slot
+):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client, awb=language + "-first")
+                assert case == await open_case(client, awb=language + "-first")
+                assert (await send(client, case, initial)).status_code == 200
+                corrected = (await send(client, case, correction)).json()["messages"][0]["text"]
+                assert display_slot in corrected and "22-12-2026" in corrected
+                assert gateway.writes == []
+                one, two = await asyncio.gather(
+                    send(client, case, confirmation), send(client, case, confirmation)
+                )
+                assert one.status_code == two.status_code == 200
+                assert one.json() == two.json()
+                assert display_slot in one.json()["messages"][0]["text"]
+                assert len(gateway.writes) == 2
+                assert len(gateway.bookings) == 1
+                kind, body = next(iter(gateway.bookings.values()))
+                assert kind == "reattempt"
+                assert body == {"awb": language + "-first", "date": "2026-12-22", "slot": "afternoon"}
+            async with connect() as conn:
+                assert await (await conn.execute(
+                    "SELECT count(*) FROM conversation_messages WHERE role = 'receipt'"
+                )).fetchone() == (1,)
+
+    asyncio.run(run())
+
+
+def test_stop_suppresses_future_incidents_and_cancels_unsent_write(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            gateway.block_reattempt = True
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                await send(client, case, "Tomorrow morning")
+                assert (await send(client, case, "yes")).status_code == 503
+                assert (await send(client, case, "Please don’t message me!")).json() == {"messages": []}
+                assert (await send(client, case, "STOP")).json() == {"messages": []}
+                assert (await send(client, case, "yes")).json() == {"messages": []}
+                assert (await open_case(client, awb="en-second"))["messages"] == []
+                assert (await open_case(client, awb="en-second", key="other-tenant"))["messages"]
+                assert [kind for _, kind, _ in gateway.writes] == ["opt_out"]
+            async with connect() as conn:
+                assert await (await conn.execute(
+                    "SELECT status FROM tms_actions WHERE kind = 'reattempt'"
+                )).fetchone() == ("cancelled",)
+
+    asyncio.run(run())
+
+
+def test_queued_reattempt_expiring_before_dispatch_cannot_book(database):
+    async def run():
+        async with database() as connect:
+            now = NOW
+            gateway = FixtureGateway(connect)
+            gateway.block_reattempt = True
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: now)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                await send(client, case, "Today morning")
+                assert (await send(client, case, "Yes")).status_code == 503
+                async with connect() as conn:
+                    await conn.execute("UPDATE tms_actions SET available_at = clock_timestamp()")
+                now = datetime(2026, 12, 21, 7, tzinfo=UTC)
+                gateway.block_reattempt = False
+                result = await send(client, case, "Yes")
+                assert "delivery desk" in result.json()["messages"][0]["text"]
+                assert gateway.writes == []
+
+    asyncio.run(run())
+
+
+def test_changed_upstream_contact_does_not_create_a_mismatched_conversation(database):
+    class ChangedContact(FixtureGateway):
+        changed = False
+
+        async def find_ndr(self, awb, api_key):
+            event = await super().find_ndr(awb, api_key)
+            if not self.changed:
+                return event
+            context = json.loads(event.context)
+            context["customer"]["phone"] = "8888800000"
+            return replace(event, context=json.dumps(context).encode())
+
+    async def run():
+        async with database() as connect:
+            gateway = ChangedContact(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                gateway.changed = True
+                changed = await client.post(START, json={"awb": "en-first", "tms_api_key": "fixture-tenant"})
+                assert changed.status_code == 409
+                assert (await send(client, case, "Please stop messaging me.")).json() == {"messages": []}
+                assert list(gateway.bookings.values()) == [
+                    ("opt_out", {"awb": "en-first", "contact": "tel:+919999900000"}),
+                ]
+
+    asyncio.run(run())
+
+
+def test_contextual_stop_hands_off_without_opt_out(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                result = await send(client, case, "Stop wasting my time")
+                assert "delivery desk" in result.json()["messages"][0]["text"]
+                assert (await open_case(client, awb="en-second"))["messages"]
+                assert gateway.writes == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("pause_attempt", [1, 2])
+def test_stop_blocks_a_write_waiting_for_quota_or_replay(database, pause_attempt):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            gateway.pause_attempt = pause_attempt
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                await send(client, case, "Tomorrow morning")
+                confirmation = asyncio.create_task(send(client, case, "Yes"))
+                try:
+                    await asyncio.wait_for(gateway.paused.wait(), timeout=5)
+                    assert (await send(client, case, "STOP")).json() == {"messages": []}
+                finally:
+                    gateway.resume.set()
+                    result = await confirmation
+                assert result.status_code == (200 if pause_attempt == 1 else 503)
+                if pause_attempt == 1:
+                    assert result.json() == {"messages": []}
+                expected = ["opt_out"] if pause_attempt == 1 else ["reattempt", "opt_out"]
+                assert [kind for _, kind, _ in gateway.writes] == expected
+            async with connect() as conn:
+                status = await (await conn.execute(
+                    "SELECT status FROM tms_actions WHERE kind = 'reattempt'"
+                )).fetchone()
+                assert status == (("cancelled" if pause_attempt == 1 else "reconcile"),)
+
+    asyncio.run(run())
+
+
+def test_expired_slot_requires_a_fresh_proposal(database):
+    async def run():
+        async with database() as connect:
+            now = NOW
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: now)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                assert "confirm" in (await send(client, case, "Today morning")).json()["messages"][0]["text"]
+                now = datetime(2026, 12, 21, 7, tzinfo=UTC)
+                assert "available" in (await send(client, case, "Yes")).json()["messages"][0]["text"]
+                assert gateway.writes == []
+
+    asyncio.run(run())
+
+
+def test_negated_slot_correction_cannot_confirm_the_old_proposal(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                await send(client, case, "Tomorrow morning")
+                correction = await send(client, case, "Yes, but not in the afternoon")
+                assert "confirm" not in correction.json()["messages"][0]["text"].lower()
+                await send(client, case, "yes")
+                assert gateway.writes == []
+
+    asyncio.run(run())
