@@ -122,10 +122,10 @@ class ActionStore:
                                    WHEN a.kind = 'opt_out' OR (
                                        s.active_incident_id = a.incident_id AND NOT EXISTS (
                                            SELECT 1 FROM conversations c
-                                           JOIN contact_preferences p ON p.tenant_id = c.tenant_id
+                                           LEFT JOIN contact_preferences p ON p.tenant_id = c.tenant_id
                                                AND p.contact_digest = c.contact_digest
                                            WHERE c.tenant_id = a.tenant_id AND c.incident_id = a.incident_id
-                                               AND p.opted_out
+                                               AND (p.opted_out OR c.handoff)
                                        )
                                    )
                                        THEN 'dispatching'

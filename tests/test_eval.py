@@ -27,8 +27,11 @@ class FixtureGateway:
         self.writes = []
         self.block_reattempt = False
         self.pause_attempt = None
+        self.pause_kind = "reattempt"
         self.paused = asyncio.Event()
         self.resume = asyncio.Event()
+        self.pin_checks = []
+        self.unserviceable = {"999999"}
 
     async def find_ndr(self, awb, api_key):
         if awb == "missing":
@@ -36,7 +39,8 @@ class FixtureGateway:
         slot_language = awb.split("-")[0]
         return NdrEvent.from_pilot({
             "awb": awb, "ndr_id": "ndr-" + awb, "attempt_no": 1,
-            "attempted_at": NOW.isoformat(), "reason_code": "CUSTOMER_NOT_REACHABLE",
+            "attempted_at": NOW.isoformat(),
+            "reason_code": "ADDRESS_ISSUE" if awb.endswith("address") else "CUSTOMER_NOT_REACHABLE",
             "brand": "Fixture", "courier_remark": "No answer", "payment_mode": "COD",
             "cod_amount": 700, "address": {},
             "customer": {
@@ -44,6 +48,10 @@ class FixtureGateway:
                 "phone": "+91 99999-00000" if awb.endswith("second") else "9999900000",
             },
         })
+
+    async def pin_serviceable(self, api_key, pincode):
+        self.pin_checks.append(pincode)
+        return pincode not in self.unserviceable
 
     async def send(self, api_key, kind, write, *, previously_dispatched, authorize):
         if self.block_reattempt and kind == "reattempt":
@@ -54,7 +62,7 @@ class FixtureGateway:
             nonlocal attempt
             await self.quota.acquire(digest, background=background)
             attempt += 1
-            if kind == "reattempt" and self.pause_attempt == attempt:
+            if kind == self.pause_kind and self.pause_attempt == attempt:
                 self.paused.set()
                 await self.resume.wait()
 
@@ -324,5 +332,167 @@ def test_negated_slot_correction_cannot_confirm_the_old_proposal(database):
                 assert "confirm" not in correction.json()["messages"][0]["text"].lower()
                 await send(client, case, "yes")
                 assert gateway.writes == []
+
+    asyncio.run(run())
+
+
+def test_address_rejects_bad_pin_and_writes_exactly_the_confirmed_correction(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client, awb="en-address")
+                bad = await send(client, case, "Flat 001, Example Lane, near Library, pincode 40002")
+                assert "six-digit" in bad.json()["messages"][0]["text"]
+                assert gateway.pin_checks == []
+                rejected = await send(client, case, "Sorry, 999999")
+                assert "isn't serviceable" in rejected.json()["messages"][0]["text"]
+                assert gateway.writes == []
+                proposed = await send(client, case, "The pincode is 400021")
+                assert "Flat 001" in proposed.json()["messages"][0]["text"]
+                assert "400021" in proposed.json()["messages"][0]["text"]
+                done = await send(client, case, "Yes, correct")
+                assert done.json() == {"messages": [{"text": "Your delivery address was updated."}]}
+                assert gateway.pin_checks == ["999999", "400021", "400021"]
+                assert list(gateway.bookings.values()) == [("address_update", {
+                    "awb": "en-address", "line1": "Flat 001, Example Lane",
+                    "landmark": "Library", "pincode": "400021",
+                })]
+
+    asyncio.run(run())
+
+
+def test_address_is_not_written_when_serviceability_changes_after_confirmation_prompt(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client, awb="en-address")
+                proposed = await send(client, case, "Flat 14, Example Lane, near Library, pincode 400021")
+                assert "confirm" in proposed.json()["messages"][0]["text"]
+                gateway.unserviceable.add("400021")
+                denied = await send(client, case, "Yes")
+                assert "delivery desk" in denied.json()["messages"][0]["text"]
+                assert gateway.writes == []
+
+    asyncio.run(run())
+
+
+def test_address_credentials_are_redacted_before_transcript_or_tms(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            cipher = Fernet(Fernet.generate_key())
+            service = Conversations(connect, cipher, b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client, awb="en-address")
+                await send(client, case, "Flat 14, Example Lane, near Library")
+                otp = await send(client, case, "My OTP is 400021")
+                assert "keep OTPs" in otp.json()["messages"][0]["text"]
+                card = await send(client, case, "4111 1111 1111 1111")
+                assert "keep OTPs" in card.json()["messages"][0]["text"]
+                await send(client, case, "Yes")
+                assert gateway.pin_checks == gateway.writes == []
+            async with connect() as conn:
+                rows = await (await conn.execute(
+                    "SELECT sealed_text FROM conversation_messages WHERE role = 'customer' ORDER BY id"
+                )).fetchall()
+                assert [cipher.decrypt(value).decode() for (value,) in rows] == [
+                    "Flat 14, Example Lane, near Library", "[payment credentials omitted]",
+                    "[payment credentials omitted]", "Yes",
+                ]
+
+    asyncio.run(run())
+
+
+def test_two_unhelpful_address_replies_route_to_desk(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client, awb="en-address")
+                assert "house or flat" in (await send(client, case, "Who won the match?")).json()["messages"][0]["text"]
+                assert "delivery desk" in (await send(client, case, "What is the score?")).json()["messages"][0]["text"]
+                assert (await send(client, case, "Yes")).json() == {"messages": []}
+                assert gateway.pin_checks == gateway.writes == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "kind,intent,withdrawal",
+    [("rto", "Return it", "No, I don't want to return it"),
+     ("prepaid", "Can I pay online?", "No, don't send the payment link")],
+)
+def test_withdrawal_blocks_a_confirmed_action_waiting_to_send(database, kind, intent, withdrawal):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            gateway.pause_kind = kind
+            gateway.pause_attempt = 1
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client)
+                await send(client, case, intent)
+                confirmation = asyncio.create_task(send(client, case, "Yes"))
+                try:
+                    await asyncio.wait_for(gateway.paused.wait(), timeout=5)
+                    result = await send(client, case, withdrawal)
+                    assert "delivery desk" in result.json()["messages"][0]["text"]
+                finally:
+                    gateway.resume.set()
+                    accepted = await confirmation
+                assert accepted.json() == {"messages": []}
+                assert gateway.writes == []
+            async with connect() as conn:
+                assert await (await conn.execute(
+                    "SELECT status FROM tms_actions WHERE kind = %s", (kind,)
+                )).fetchone() == ("cancelled",)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "language,intent,confirm,kind",
+    [
+        ("en", "Can I pay online?", "Yes", "prepaid"),
+        ("hinglish", "UPI link bhej do", "Haan sahi hai", "prepaid"),
+        ("hi", "क्या मैं ऑनलाइन भुगतान कर सकता हूँ?", "हाँ, सही है", "prepaid"),
+        ("ta", "ஆன்லைனில் செலுத்தலாமா?", "ஆம், சரி", "prepaid"),
+        ("en", "I never ordered this. Cancel it.", "Yes", "rto"),
+        ("hinglish", "Nahi chahiye ab, wapas le jao", "Haan sahi hai", "rto"),
+        ("hi", "अब नहीं चाहिए, वापस ले जाइए।", "हाँ, सही है", "rto"),
+        ("ta", "இனி வேண்டாம், திருப்பி அனுப்புங்கள்.", "ஆம், சரி", "rto"),
+    ],
+)
+def test_prepaid_and_return_require_a_second_affirmative_turn(database, language, intent, confirm, kind):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                awb = language + "-first"
+                case = await open_case(client, awb=awb)
+                proposed = await send(client, case, intent)
+                assert proposed.json()["messages"]
+                assert gateway.writes == []
+                accepted = await send(client, case, confirm)
+                assert accepted.status_code == 200 and accepted.json()["messages"]
+                assert list(gateway.bookings.values()) == [(kind, {"awb": awb})]
 
     asyncio.run(run())

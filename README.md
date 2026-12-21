@@ -26,7 +26,13 @@ The local verification imported 2,000 records from the pilot pack and added zero
 
 The FastAPI app factory exposes both evaluator routes when `ENABLE_EVAL_HOOKS=true`. It takes a gateway dependency so the tests can run through the real API, PostgreSQL, and write-back worker using a simulated TMS. Keep the flag disabled until a deployment has a verified live gateway.
 
-This slice supports a confirmed re-attempt in English, Hinglish, Hindi, and Tamil. Changing the day or slot requires a fresh confirmation. After STOP the tenant stops sending messages to that contact across incidents and queues one opt-out write. Credentials and transcripts are encrypted. Address changes, prepaid, confirmed returns, desk takeover, reminders, and the browser chat are pending.
+This slice supports a confirmed re-attempt in English, Hinglish, Hindi, and Tamil. Changing the day or slot requires a fresh confirmation. After STOP the tenant stops sending messages to that contact across incidents and queues one opt-out write. Credentials and transcripts are encrypted.
+
+## Checkpoint 5 — Address, prepaid and return outcomes
+
+Address correction collects a house or flat identifier, locality, landmark, and six-digit pincode. It checks serviceability through the gateway before asking for confirmation and again before write-back. A late check can only update the proposal revision that requested it. Prepaid requests and returns require explicit confirmation. The prepaid receipt confirms that the link request was accepted and makes no payment claim.
+
+The live serviceability and write endpoints still need verification. Desk takeover, reminders, and the browser chat are pending.
 
 ## Run the checks
 

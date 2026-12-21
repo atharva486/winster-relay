@@ -56,7 +56,8 @@ def language_for(text: str, current: str) -> str:
         return "ta"
     if re.search(r"[\u0900-\u097f]", text):
         return "hi"
-    if contains(text, ("haan", "kal", "aaj", "parso", "subah", "dopahar", "shaam", "bhej", "nahi")):
+    if contains(text, ("haan", "kal", "aaj", "parso", "subah", "dopahar", "shaam",
+                       "bhej", "nahi", "galat", "paas", "karo", "chahiye")):
         return "hinglish"
     if contains(text, ("deliver", "tomorrow", "today", "please")):
         return "en"

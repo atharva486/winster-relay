@@ -5,7 +5,7 @@ import hmac
 import json
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -17,7 +17,10 @@ from dellivery.actions import (
     ConfirmedAction, dispatch_one,
 )
 from dellivery.intake import NdrEvent, NdrIntake
-from dellivery.replies import OPENERS, REPLIES
+from dellivery.outcomes import (
+    WITHDRAWALS, AddressDraft, contains_payment_credentials, parse_address, requested_outcomes,
+)
+from dellivery.replies import OPENERS, OUTCOME_COPY, REPLIES
 from dellivery.scheduling import (
     IST, NO, SLOT_CLOSE, YES, command, contains, is_opt_out, language_for, normalize,
     parse_slot, valid_slot,
@@ -29,6 +32,8 @@ class Gateway(Protocol):
     replay_window_seconds: int | None
 
     async def find_ndr(self, awb: str, api_key: str) -> NdrEvent | None: ...
+
+    async def pin_serviceable(self, api_key: str, pincode: str) -> bool: ...
 
     async def send(
         self, api_key: str, kind: ActionKind, write: Write, *, previously_dispatched: bool,
@@ -43,10 +48,18 @@ class ConversationError(Exception):
 
 
 @dataclass(frozen=True)
+class PinCheck:
+    tenant: UUID
+    revision: int
+    pincode: str
+
+
+@dataclass(frozen=True)
 class Turn:
     text: str | None = None
     action_id: UUID | None = None
     silence: bool = False
+    pin_check: PinCheck | None = None
 
 
 class Conversations:
@@ -96,12 +109,14 @@ class Conversations:
                 )
             conversation_id, = await (await conn.execute(
                 """
-                INSERT INTO conversations (id, tenant_id, shipment_id, incident_id, contact_digest, language, handoff)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO conversations (
+                    id, tenant_id, shipment_id, incident_id, contact_digest, language, handoff, proposal_kind
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (tenant_id, incident_id) DO UPDATE SET incident_id = EXCLUDED.incident_id
                 RETURNING id
                 """,
-                (uuid4(), tenant, ship, incident, digest, language, digest is None),
+                (uuid4(), tenant, ship, incident, digest, language, digest is None,
+                 "address_update" if context["reason_code"] == "ADDRESS_ISSUE" else "reattempt"),
             )).fetchone()
             stored_contact, stored_language = await (await conn.execute(
                 "SELECT contact_digest, language FROM conversations WHERE id = %s", (conversation_id,)
@@ -128,6 +143,8 @@ class Conversations:
                 await self._record(conn, conversation_id, "agent", turn.text)
 
         if turn.action_id is None:
+            if turn.pin_check is not None:
+                return await self._check_address(conversation_id, turn.pin_check)
             return turn.text
         await dispatch_one(self.actions, self._send, action_id=turn.action_id)
         status = await self._action_status(turn.action_id)
@@ -140,10 +157,11 @@ class Conversations:
             return None
 
         async with self.connection() as conn, conn.transaction():
-            tenant, contact, language, day, slot, active, handoff = await (await conn.execute(
+            tenant, contact, language, day, slot, active, handoff, kind = await (await conn.execute(
                 """
                 SELECT c.tenant_id, c.contact_digest, c.language, c.proposal_date,
-                       c.proposal_slot, s.active_incident_id = c.incident_id, c.handoff
+                       c.proposal_slot, s.active_incident_id = c.incident_id, c.handoff,
+                       c.proposal_kind
                 FROM conversations c JOIN ndr_shipments s ON s.id = c.shipment_id
                 WHERE c.id = %s FOR UPDATE OF c
                 """,
@@ -155,7 +173,10 @@ class Conversations:
                 reply = (await self._handoff(conn, conversation_id, language)).text
                 await self._record(conn, conversation_id, "agent", reply)
                 return reply
-            reply = self._summary(language, "done", day, slot)
+            reply = (
+                self._summary(language, "done", day, slot) if kind == "reattempt"
+                else OUTCOME_COPY[language][f"done_{kind}"]
+            )
             await self._record(conn, conversation_id, "receipt", reply)
             return reply
 
@@ -165,7 +186,7 @@ class Conversations:
             SELECT c.tenant_id, c.shipment_id, c.incident_id, c.contact_digest, c.language,
                    c.proposal_date, c.proposal_slot, c.proposal_revision, c.clarification_count,
                    c.awaiting_confirmation, c.action_id, c.handoff, i.sealed_context,
-                   s.active_incident_id = c.incident_id
+                   s.active_incident_id = c.incident_id, c.proposal_kind, c.sealed_address_draft
             FROM conversations c
             JOIN ndr_shipments s ON s.id = c.shipment_id
             JOIN ndr_incidents i ON i.id = c.incident_id
@@ -177,7 +198,7 @@ class Conversations:
             raise ConversationError(404)
         (
             tenant, ship, incident, contact, language, day, slot, revision, clarification_count,
-            awaiting, existing, handoff, sealed, active,
+            awaiting, existing, handoff, sealed, active, kind, sealed_address,
         ) = row
         text = normalize(raw)
         verb = command(text)
@@ -192,28 +213,63 @@ class Conversations:
         if not active or handoff:
             return Turn(silence=True)
 
-        await self._record(conn, conversation_id, "customer", raw)
         language = language_for(text, language)
         await conn.execute("UPDATE conversations SET language = %s WHERE id = %s", (language, conversation_id))
+        if contains_payment_credentials(text):
+            await self._record(conn, conversation_id, "customer", "[payment credentials omitted]")
+            if existing is None:
+                draft = AddressDraft.decode(self.cipher.decrypt(sealed_address)) if sealed_address else None
+                await self._proposal(conn, conversation_id, None, None, False, 0, kind=kind, address=draft)
+            elif verb in NO or contains(text, WITHDRAWALS):
+                await self._withdraw_pending(conn, existing)
+                return await self._handoff(conn, conversation_id, language)
+            return Turn(text=OUTCOME_COPY[language]["private"])
+        await self._record(conn, conversation_id, "customer", raw)
         if "stop wasting my time" in text:
-            return await self._handoff(conn, conversation_id, language)
-        if existing is not None:
-            if verb in YES:
-                return Turn(action_id=existing)
             return await self._handoff(conn, conversation_id, language)
 
         now = self.clock()
         new_day, new_slot, ambiguous = parse_slot(text, now.astimezone(IST).date())
+        requested = requested_outcomes(text)
+        withdrew = verb in NO or contains(text, WITHDRAWALS)
+        if existing is not None:
+            if verb in YES:
+                return Turn(action_id=existing)
+            change = bool(requested - {kind}) or (
+                kind == "reattempt" and (new_day is not None or new_slot is not None)
+            ) or (kind == "address_update" and "address_update" in requested)
+            if withdrew or change:
+                await self._withdraw_pending(conn, existing)
+                return await self._handoff(conn, conversation_id, language)
+            return Turn(silence=True)
+
         if contains(text, ("refund", "discount", "free delivery", "छूट", "रिफंड", "தள்ளுபடி")):
             await self._proposal(conn, conversation_id, None, None, False, clarification_count)
             return Turn(text=REPLIES[language]["financial"])
-        if verb in NO or contains(text, ("don't deliver", "do not deliver", "cancel it", "वापस ले", "வேண்டாம்")):
+        if withdrew:
             await self._proposal(conn, conversation_id, None, None, False, clarification_count)
             return await self._handoff(conn, conversation_id, language)
+
+        schedule = new_day is not None or new_slot is not None
+        if new_day is None and ("address_update" in requested or kind == "address_update"):
+            schedule = False
+        if len(requested) > 1 or (requested and schedule):
+            await self._proposal(conn, conversation_id, None, None, False, clarification_count)
+            return Turn(text=OUTCOME_COPY[language]["choose"])
+        selected = next(iter(requested), None)
+        if selected in {"prepaid", "rto"}:
+            await self._proposal(conn, conversation_id, None, None, True, 0, kind=selected)
+            return Turn(text=OUTCOME_COPY[language][f"confirm_{selected}"])
+        draft = AddressDraft.decode(self.cipher.decrypt(sealed_address)) if sealed_address else AddressDraft()
+        if selected == "address_update" or (kind == "address_update" and not schedule and not ambiguous and verb not in YES):
+            updated = parse_address(raw, draft)
+            misses = clarification_count + 1 if updated == draft else 0
+            return await self._stage_address(conn, conversation_id, tenant, language, updated, misses)
+
         if ambiguous or (new_day is not None and not valid_slot(new_day, new_slot, now)):
             await self._proposal(conn, conversation_id, None, None, False, clarification_count)
             return Turn(text=REPLIES[language]["invalid"])
-        if new_day is not None or new_slot is not None:
+        if schedule:
             day, slot = new_day or day, new_slot or slot
             if day is not None and not valid_slot(day, slot, now):
                 await self._proposal(conn, conversation_id, None, None, False, clarification_count)
@@ -225,13 +281,18 @@ class Conversations:
             return Turn(text=REPLIES[language]["day" if day is None else "slot"])
 
         if verb in YES and awaiting:
-            if not valid_slot(day, slot, now):
+            if kind == "reattempt" and not valid_slot(day, slot, now):
                 await self._proposal(conn, conversation_id, None, None, False, clarification_count)
                 return Turn(text=REPLIES[language]["invalid"])
             context = json.loads(self.cipher.decrypt(sealed))
-            body = json.dumps({"awb": context["awb"], "date": day.isoformat(), "slot": slot}).encode()
+            body = {"awb": context["awb"]}
+            if kind == "reattempt":
+                body.update(date=day.isoformat(), slot=slot)
+            elif kind == "address_update":
+                body.update(asdict(draft))
             action = ConfirmedAction(
-                tenant, ship, incident, revision, 0, "reattempt", body, self.gateway.replay_window_seconds
+                tenant, ship, incident, revision, 0, kind,
+                json.dumps(body, ensure_ascii=False).encode(), self.gateway.replay_window_seconds,
             )
             try:
                 action_id = await self.actions.enqueue(conn, action)
@@ -242,6 +303,10 @@ class Conversations:
                 (action_id, conversation_id),
             )
             return Turn(action_id=action_id)
+
+        if verb in YES and kind == "address_update":
+            misses = 0 if draft.complete else clarification_count + 1
+            return await self._stage_address(conn, conversation_id, tenant, language, draft, misses)
 
         clarification_count += 1
         if clarification_count >= 2:
@@ -265,6 +330,51 @@ class Conversations:
         await self._cancel_pending(conn, tenant, contact)
         return Turn(action_id=stop_action, silence=True)
 
+    async def _stage_address(self, conn, conversation_id, tenant, language, draft: AddressDraft, misses: int) -> Turn:
+        if misses >= 2:
+            return await self._handoff(conn, conversation_id, language)
+        revision = await self._proposal(
+            conn, conversation_id, None, None, False, misses, kind="address_update", address=draft
+        )
+        if draft.complete:
+            return Turn(pin_check=PinCheck(tenant, revision, draft.pincode))
+        missing = "address_line" if not draft.line1 else "landmark" if not draft.landmark else "pin"
+        return Turn(text=OUTCOME_COPY[language][missing])
+
+    async def _check_address(self, conversation_id: UUID, check: PinCheck) -> str | None:
+        accepted = await self.gateway.pin_serviceable(await self._api_key(check.tenant), check.pincode)
+        async with self.connection() as conn, conn.transaction():
+            row = await (await conn.execute(
+                """
+                SELECT c.contact_digest, c.language, c.sealed_address_draft
+                FROM conversations c JOIN ndr_shipments s ON s.id = c.shipment_id
+                WHERE c.id = %s AND c.tenant_id = %s AND c.proposal_revision = %s
+                  AND c.proposal_kind = 'address_update' AND c.action_id IS NULL AND NOT c.handoff
+                  AND s.active_incident_id = c.incident_id
+                FOR UPDATE OF c
+                """,
+                (conversation_id, check.tenant, check.revision),
+            )).fetchone()
+            if row is None:
+                return None
+            contact, language, sealed = row
+            if (await self._preference(conn, check.tenant, contact))[0]:
+                return None
+            draft = AddressDraft.decode(self.cipher.decrypt(sealed))
+            if accepted:
+                await conn.execute(
+                    "UPDATE conversations SET awaiting_confirmation = true WHERE id = %s", (conversation_id,)
+                )
+                reply = OUTCOME_COPY[language]["confirm_address_update"].format(**asdict(draft))
+            else:
+                await self._proposal(
+                    conn, conversation_id, None, None, False, 0,
+                    kind="address_update", address=replace(draft, pincode=None),
+                )
+                reply = OUTCOME_COPY[language]["pin_rejected"]
+            await self._record(conn, conversation_id, "agent", reply)
+            return reply
+
     @staticmethod
     async def _handoff(conn, conversation_id, language) -> Turn:
         await conn.execute(
@@ -273,11 +383,27 @@ class Conversations:
         )
         return Turn(text=REPLIES[language]["handoff"])
 
+    @staticmethod
+    async def _withdraw_pending(conn, action_id) -> None:
+        await conn.execute(
+            """
+            WITH cancelled AS (
+                UPDATE tms_actions SET status = 'cancelled'
+                WHERE id = %s AND status = 'queued' AND kind <> 'opt_out'
+                RETURNING id, claim_no
+            )
+            INSERT INTO tms_action_events (action_id, event, claim_no)
+            SELECT id, 'cancelled_by_customer', claim_no FROM cancelled
+            """,
+            (action_id,),
+        )
+
     async def _send(self, claim: ClaimedAction, write: Write) -> None:
-        async with self.connection() as conn:
-            sealed_key, = await (await conn.execute(
-                "SELECT sealed_tms_key FROM conversation_tenants WHERE id = %s", (claim.tenant_id,)
-            )).fetchone()
+        api_key = await self._api_key(claim.tenant_id)
+        if claim.kind == "address_update" and not await self.gateway.pin_serviceable(
+            api_key, json.loads(write.body)["pincode"]
+        ):
+            raise ActionNoLongerEligible("The confirmed pincode is no longer serviceable")
         send_budget = self._slot_send_budget(write) if claim.kind == "reattempt" else None
 
         async def authorize() -> bool:
@@ -285,28 +411,35 @@ class Conversations:
 
         async with asyncio.timeout(send_budget):
             await self.gateway.send(
-                self.cipher.decrypt(sealed_key).decode(), claim.kind, write,
+                api_key, claim.kind, write,
                 previously_dispatched=claim.previously_dispatched, authorize=authorize,
             )
+
+    async def _api_key(self, tenant: UUID) -> str:
+        async with self.connection() as conn:
+            sealed_key, = await (await conn.execute(
+                "SELECT sealed_tms_key FROM conversation_tenants WHERE id = %s", (tenant,)
+            )).fetchone()
+        return self.cipher.decrypt(sealed_key).decode()
 
     async def _authorize(self, claim: ClaimedAction, write: Write) -> bool:
         async with self.connection() as conn, conn.transaction():
             row = await (await conn.execute(
                 """
-                SELECT a.tenant_id, c.contact_digest, s.active_incident_id = a.incident_id
+                SELECT a.tenant_id, c.contact_digest, s.active_incident_id = a.incident_id, c.handoff
                 FROM tms_actions a JOIN ndr_shipments s ON s.id = a.shipment_id
                 JOIN conversations c ON c.tenant_id = a.tenant_id AND c.incident_id = a.incident_id
                 WHERE a.id = %s AND a.claim_no = %s AND a.status = 'dispatching'
                     AND a.lease_until > clock_timestamp()
-                FOR SHARE OF a, s
+                FOR SHARE OF a, s, c
                 """,
                 (claim.id, claim.claim_no),
             )).fetchone()
             if row is None:
                 return False
-            tenant, contact, active = row
+            tenant, contact, active, handoff = row
             if claim.kind != "opt_out":
-                if not active or contact is None or (await self._preference(conn, tenant, contact))[0]:
+                if handoff or not active or contact is None or (await self._preference(conn, tenant, contact))[0]:
                     return False
             if claim.kind == "reattempt":
                 try:
@@ -357,16 +490,21 @@ class Conversations:
             (tenant, contact),
         )).fetchone()
 
-    @staticmethod
-    async def _proposal(conn, conversation_id, day, slot, awaiting, clarifications) -> None:
-        await conn.execute(
+    async def _proposal(
+        self, conn, conversation_id, day, slot, awaiting, clarifications,
+        *, kind: ActionKind = "reattempt", address: AddressDraft | None = None,
+    ) -> int:
+        revision, = await (await conn.execute(
             """
             UPDATE conversations SET proposal_date = %s, proposal_slot = %s,
                 awaiting_confirmation = %s, clarification_count = %s,
-                proposal_revision = proposal_revision + 1 WHERE id = %s
+                proposal_revision = proposal_revision + 1, proposal_kind = %s, sealed_address_draft = %s
+            WHERE id = %s RETURNING proposal_revision
             """,
-            (day, slot, awaiting, clarifications, conversation_id),
-        )
+            (day, slot, awaiting, clarifications, kind,
+             self.cipher.encrypt(address.encode()) if address is not None else None, conversation_id),
+        )).fetchone()
+        return revision
 
     @staticmethod
     async def _cancel_pending(conn, tenant, contact) -> None:
