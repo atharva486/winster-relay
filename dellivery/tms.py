@@ -30,6 +30,10 @@ class TmsWriteUncertain(TmsError):
     """A write may have committed. Preserve its key and reconcile."""
 
 
+class TmsPaginationError(TmsError):
+    """The adapter returned an unsafe continuation."""
+
+
 @dataclass(frozen=True)
 class Write:
     """Persist key and exact body before dispatch, along with the replay deadline."""
@@ -193,15 +197,15 @@ class Page[T]:
 
 
 async def pages[T](
-    fetch: Callable[[str | None], Awaitable[Page[T]]],
+    fetch: Callable[[str | None], Awaitable[Page[T]]], *, start_cursor: str | None = None
 ) -> AsyncIterator[Page[T]]:
     """Follow opaque cursors, including through empty pages, and reject cycles."""
-    cursor = None
-    seen = set()
+    cursor = start_cursor
+    seen = {cursor} if cursor is not None else set()
     while True:
         page = await fetch(cursor)
         if page.next_cursor in seen:
-            raise TmsError("TMS pagination returned a repeated cursor")
+            raise TmsPaginationError("TMS pagination returned a repeated cursor")
         yield page
         cursor = page.next_cursor
         if cursor is None:

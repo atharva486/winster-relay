@@ -12,7 +12,15 @@ The mock TMS tests cover a write committed before its response was dropped. The 
 
 The action store accepts a confirmed payload inside the caller's database transaction. It encrypts the payload, assigns a stable idempotency key, and records each dispatch transition in an append-only event table. Overlapping workers claim different jobs, and an expired worker claim cannot overwrite a newer result. A restarted worker can replay a job within a verified window or mark it for reconciliation. The pilot uses a 45-second lease for at most 30 seconds of adapter work.
 
-The worker is exercised through tests with a simulated TMS. Before enabling it in the app, connect the confirmation and eligibility checks for ownership, STOP, terminal shipments, and superseding incidents. The deployment needs a persistent payload encryption key shared by all workers.
+The worker is exercised through tests with a simulated TMS. Before enabling it in the app, connect the confirmation and eligibility checks for ownership, STOP, and terminal shipments. The deployment needs a persistent payload encryption key shared by all workers.
+
+## Checkpoint 3 — NDR intake
+
+The intake scanner commits each feed page to PostgreSQL. Stable cursors can resume from the last committed page. Feeds without verified cursor stability start each scan at the first page and rely on durable deduplication. Historical backfills are marked at intake. Shipment and incident identities are tenant-scoped and customer context is encrypted.
+
+The newest attempt controls shipment write eligibility. A later NDR cancels an unsent action from an earlier incident when the worker checks it. An expired claim that may already have reached the TMS goes to reconciliation. Tied latest incidents are held for review until a newer attempt establishes a current incident. Consent writes remain eligible across supersession.
+
+The local verification imported 2,000 records from the pilot pack and added zero duplicates when it replayed all 40 pages. Live sandbox mapping, the periodic poll scheduler, and the conversation entry point are pending.
 
 ## Run the checks
 
@@ -29,4 +37,4 @@ For the database tests, point `DELLIVERY_TEST_DATABASE_URL` at a disposable Post
 DELLIVERY_TEST_DATABASE_URL=postgresql://localhost/dellivery_test uv run --locked pytest -q
 ```
 
-The next checkpoint ingests and deduplicates NDR events, then ties each incident to its conversation and write-back eligibility.
+The next checkpoint adds the conversation state and the exact evaluator routes that use it.

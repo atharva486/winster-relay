@@ -108,35 +108,49 @@ class ActionStore:
         return action_id
 
     async def claim(self) -> ClaimedAction | None:
-        async with self._connection() as conn, conn.transaction():
-            row = await (await conn.execute(
-                """
-                WITH candidate AS (
-                    SELECT id, first_dispatched_at IS NOT NULL AS previously_dispatched
-                    FROM tms_actions
-                    WHERE (status = 'queued' AND available_at <= clock_timestamp())
-                       OR (status = 'dispatching' AND lease_until <= clock_timestamp())
-                    ORDER BY (kind = 'opt_out') DESC, COALESCE(lease_until, available_at), id
-                    LIMIT 1 FOR UPDATE SKIP LOCKED
-                )
-                UPDATE tms_actions AS a
-                SET status = 'dispatching',
-                    first_dispatched_at = COALESCE(a.first_dispatched_at, clock_timestamp()),
-                    lease_until = clock_timestamp() + INTERVAL '45 seconds',
-                    claim_no = a.claim_no + 1
-                FROM candidate
-                WHERE a.id = candidate.id
-                RETURNING a.id, a.tenant_id, a.shipment_id, a.kind, a.owner_revision,
-                          a.claim_no, candidate.previously_dispatched,
-                          a.first_dispatched_at + a.replay_window_seconds * INTERVAL '1 second',
-                          a.encrypted_body
-                """
-            )).fetchone()
-            if row is None:
-                return None
-            claim = ClaimedAction(*row)
-            await _record_event(conn, claim.id, "dispatching", claim.claim_no)
-            return claim
+        while True:
+            async with self._connection() as conn, conn.transaction():
+                row = await (await conn.execute(
+                    """
+                    WITH candidate AS (
+                        SELECT a.id, a.first_dispatched_at IS NOT NULL AS previously_dispatched,
+                               CASE
+                                   WHEN a.kind = 'opt_out' OR s.active_incident_id = a.incident_id
+                                       THEN 'dispatching'
+                                   WHEN a.first_dispatched_at IS NOT NULL THEN 'reconcile'
+                                   ELSE 'cancelled'
+                               END AS next_status
+                        FROM tms_actions AS a
+                        JOIN ndr_shipments AS s ON s.tenant_id = a.tenant_id AND s.id = a.shipment_id
+                        WHERE (a.status = 'queued' AND a.available_at <= clock_timestamp())
+                           OR (a.status = 'dispatching' AND a.lease_until <= clock_timestamp())
+                        ORDER BY (a.kind = 'opt_out') DESC, COALESCE(a.lease_until, a.available_at), a.id
+                        LIMIT 1 FOR UPDATE OF a, s SKIP LOCKED
+                    )
+                    UPDATE tms_actions AS a
+                    SET status = candidate.next_status,
+                        first_dispatched_at = CASE WHEN candidate.next_status = 'dispatching'
+                            THEN COALESCE(a.first_dispatched_at, clock_timestamp())
+                            ELSE a.first_dispatched_at END,
+                        lease_until = CASE WHEN candidate.next_status = 'dispatching'
+                            THEN clock_timestamp() + INTERVAL '45 seconds' END,
+                        claim_no = a.claim_no + 1
+                    FROM candidate
+                    WHERE a.id = candidate.id
+                    RETURNING a.status, a.id, a.tenant_id, a.shipment_id, a.kind, a.owner_revision,
+                              a.claim_no, candidate.previously_dispatched,
+                              a.first_dispatched_at + a.replay_window_seconds * INTERVAL '1 second',
+                              a.encrypted_body
+                    """
+                )).fetchone()
+                if row is None:
+                    return None
+                status, *fields = row
+                claim = ClaimedAction(*fields)
+                if status == "dispatching":
+                    await _record_event(conn, claim.id, status, claim.claim_no)
+                    return claim
+                await _record_event(conn, claim.id, f"incident_ineligible_{status}", claim.claim_no)
 
     async def finish(self, claim: ClaimedAction, outcome: DispatchOutcome) -> bool:
         if outcome == "queued" and claim.previously_dispatched:

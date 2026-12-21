@@ -1,47 +1,13 @@
 import asyncio
-import os
-from contextlib import asynccontextmanager
 from dataclasses import replace
-from pathlib import Path
 from uuid import uuid4
 
 import httpx
-import psycopg
 import pytest
 from cryptography.fernet import Fernet
 
 from dellivery.actions import ActionConflict, ActionStore, ConfirmedAction, dispatch_one
 from dellivery.tms import TmsTransport, TmsUnavailable
-
-MIGRATION = Path(__file__).resolve().parents[1] / "migrations" / "002_tms_actions.sql"
-
-
-@pytest.fixture
-def database():
-    dsn = os.getenv("DELLIVERY_TEST_DATABASE_URL")
-    if not dsn:
-        pytest.skip("Set DELLIVERY_TEST_DATABASE_URL to run the PostgreSQL integration test")
-    schema = "action_test_" + uuid4().hex
-
-    @asynccontextmanager
-    async def connect():
-        async with await psycopg.AsyncConnection.connect(
-            dsn, options=f"-c search_path={schema}", autocommit=True
-        ) as conn:
-            yield conn
-
-    @asynccontextmanager
-    async def migrated():
-        async with connect() as conn:
-            await conn.execute(f"CREATE SCHEMA {schema}")
-            try:
-                await conn.execute(MIGRATION.read_text())
-                yield connect
-            finally:
-                await conn.execute(f"DROP SCHEMA {schema} CASCADE")
-
-    return migrated
-
 
 def action(*, replay_window_seconds=None):
     return ConfirmedAction(
@@ -51,8 +17,31 @@ def action(*, replay_window_seconds=None):
     )
 
 
+async def seed(conn, proposal):
+    await conn.execute(
+        "INSERT INTO ndr_shipments (id, tenant_id, awb_digest) VALUES (%s, %s, %s) "
+        "ON CONFLICT (id) DO NOTHING",
+        (proposal.shipment_id, proposal.tenant_id, proposal.shipment_id.bytes),
+    )
+    await conn.execute(
+        """
+        INSERT INTO ndr_incidents (id, tenant_id, shipment_id, ndr_digest, attempt_no,
+                                   attempted_at, historical, sealed_context)
+        VALUES (%s, %s, %s, %s, 1, clock_timestamp(), false, %s)
+        ON CONFLICT (id) DO NOTHING
+        """,
+        (proposal.incident_id, proposal.tenant_id, proposal.shipment_id,
+         proposal.incident_id.bytes, b"fixture"),
+    )
+    await conn.execute(
+        "UPDATE ndr_shipments SET active_incident_id = %s WHERE id = %s",
+        (proposal.incident_id, proposal.shipment_id),
+    )
+
+
 async def enqueue(connect, store, proposal):
     async with connect() as conn, conn.transaction():
+        await seed(conn, proposal)
         return await store.enqueue(conn, proposal)
 
 
@@ -77,7 +66,7 @@ def test_concurrent_confirmations_share_one_encrypted_action(database):
             competing = replace(proposal, incident_id=uuid4())
             with pytest.raises(ActionConflict, match="active TMS action"):
                 await enqueue(connect, store, competing)
-            await enqueue(connect, store, replace(proposal, tenant_id=uuid4()))
+            await enqueue(connect, store, replace(proposal, tenant_id=uuid4(), shipment_id=uuid4(), incident_id=uuid4()))
 
             async with connect() as conn:
                 stored, = await (await conn.execute(
@@ -98,7 +87,9 @@ def test_action_and_timeline_roll_back_with_confirmation(database):
                     await store.enqueue(conn, action())
             with pytest.raises(RuntimeError, match="confirmation failed"):
                 async with connect() as conn, conn.transaction():
-                    await store.enqueue(conn, action())
+                    proposal = action()
+                    await seed(conn, proposal)
+                    await store.enqueue(conn, proposal)
                     raise RuntimeError("confirmation failed")
 
             assert await store.claim() is None

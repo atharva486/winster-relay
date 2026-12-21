@@ -41,6 +41,8 @@ Kickoff specifies 50 rows per page, 30 requests/minute/key and server deduplicat
 
 Use a shared rolling-minute limiter per key for every request including retries. Reserve headroom for interactive writes. Backfill all pages, checkpoint durable progress and periodically overlap or rescan with incident deduplication. Verify pagination order before selecting a watermark. Keep historical seed backfill distinct from real-time outreach SLA statistics. Retry transient network errors, 429s and 5xx with capped jitter and Retry-After when present. Surface permanent validation errors without retries.
 
+Resume from a saved cursor only when the adapter verifies cursor stability across requests and restarts. Otherwise start from the first page on each scan. Shipment eligibility uses the highest attempt number and then the latest attempt timestamp. If distinct incidents tie on both, hold shipment actions for review until a newer incident establishes eligibility. Consent writes can still synchronize.
+
 In one DB transaction persist confirmed immutable payload, unique logical action and stable idempotency key. Every delivery of that action uses the same key and payload. Simulate server commit followed by dropped response, worker death before local commit, and concurrent confirmation. Verify exactly one remote mutation. Reconcile ambiguous responses with authoritative state/history when available. Beyond the verified deduplication horizon, freeze ambiguous actions for desk review. Exhausted retries produce an actionable queue entry. Record intent, attempt number, remote acknowledgement and customer receipt separately.
 
 ## Desk and measurement
