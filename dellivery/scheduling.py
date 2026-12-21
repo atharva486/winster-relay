@@ -9,12 +9,13 @@ from zoneinfo import ZoneInfo
 IST = ZoneInfo("Asia/Kolkata")
 SLOT_CLOSE = {"morning": time(12), "afternoon": time(17), "evening": time(21)}
 SLOT_WORDS = {
-    "morning": ("morning", "subah", "सुबह", "காலை"),
-    "afternoon": ("afternoon", "dopahar", "dupehar", "दोपहर", "மதியம்"),
+    "morning": ("morning", "before noon", "before lunch", "subah", "सुबह", "காலை"),
+    "afternoon": ("afternoon", "after lunch", "dopahar", "dupehar", "दोपहर", "மதியம்"),
     "evening": ("evening", "shaam", "sham", "शाम", "மாலை"),
 }
 DAY_WORDS = {
-    2: ("day after tomorrow", "parso", "parson", "परसों", "परसो", "நாளை மறுநாள்"),
+    2: ("day after tomorrow", "in two days", "two days from now", "in 2 days", "2 days from now",
+        "parso", "parson", "परसों", "परसो", "நாளை மறுநாள்"),
     1: ("tomorrow", "kal", "कल", "நாளை"),
     0: ("today", "aaj", "आज", "இன்று", "இன்னைக்கு"),
 }
@@ -63,17 +64,27 @@ def contains(text: str, words: tuple[str, ...]) -> bool:
     return any(re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text) for word in words)
 
 
-def language_for(text: str, current: str) -> str:
-    if re.search(r"[\u0b80-\u0bff]", text):
-        return "ta"
-    if re.search(r"[\u0900-\u097f]", text):
-        return "hi"
-    if contains(text, ("haan", "kal", "aaj", "parso", "subah", "dopahar", "shaam",
-                       "bhej", "nahi", "nhi", "baje", "kijiye", "galat", "paas", "karo", "chahiye")):
-        return "hinglish"
-    if contains(text, ("deliver", "tomorrow", "today", "please")):
-        return "en"
-    return current
+def _tomorrow_spellings() -> frozenset[str]:
+    word = "tomorrow"
+    # Accept a dropped, repeated or swapped character after the recognisable prefix.
+    variants = {"tmr", "tmrw", "tommorow", "tomoro"}
+    for index in range(3, len(word)):
+        variants.add(word[:index] + word[index + 1:])
+        if index < len(word) - 1:
+            variants.add(word[:index] + word[index + 1] + word[index] + word[index + 2:])
+        variants.add(word[:index] + word[index:index + 1] + word[index:])
+    return frozenset(variants)
+
+
+TOMORROW_SPELLINGS = _tomorrow_spellings()
+
+
+def canonical_day_words(text: str) -> str:
+    return re.sub(
+        r"(?<!\w)[a-z]+(?!\w)",
+        lambda match: "tomorrow" if match[0] in TOMORROW_SPELLINGS else match[0],
+        text,
+    )
 
 
 @dataclass(frozen=True)
@@ -132,6 +143,7 @@ CLOCK = re.compile(
 
 
 def parse_slot(text: str, today: date, pending_clock: time | None = None) -> ScheduleDetails:
+    text = canonical_day_words(text)
     text = "".join(str(unicodedata.decimal(char)) if char.isdecimal() else char for char in text)
     meridiem = re.fullmatch(r"([ap])\s*\.?\s*m\.?\s*(?:please)?[.!?]*", text)
     if meridiem and pending_clock is not None:
@@ -153,7 +165,7 @@ def _requested_day(text: str, today: date) -> tuple[date | None, bool, str]:
     def collect(matches, matching_day):
         nonlocal text, rejected, problem
         for match in matches:
-            if _negated(text, match):
+            if _negated(text, match) or re.search(r"\b(?:before|after)\s+$", text[:match.start()]):
                 rejected = True
             else:
                 candidate = matching_day(match)

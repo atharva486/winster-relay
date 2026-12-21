@@ -33,6 +33,7 @@ DEMO_KEY = "winster-demo-ops"
 EVAL_KEY = "winster-demo-eval"
 SHIPMENTS = {
     "DEMO-NORTH": ("Hearth & Hill", "CUSTOMER_NOT_REACHABLE", "hinglish", "9000000101"),
+    "DEMO-LANGUAGE-SWITCH": ("Hearth & Hill", "CUSTOMER_NOT_REACHABLE", "hinglish", "9000000105"),
     "DEMO-SOUTH": ("Monsoon Goods", "ADDRESS_ISSUE", "ta", "9000000102"),
     "DEMO-CASH": ("Studio Finch", "COD_NOT_READY", "en", "9000000103"),
     "DEMO-RETURN": ("Hearth & Hill", "CUSTOMER_REFUSED", "hi", "9000000104"),

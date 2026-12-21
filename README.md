@@ -72,6 +72,8 @@ Open `http://127.0.0.1:8765/` and sign in as `Fatima` with the configured demo p
 
 The chat accepts natural scheduling replies such as `parso 9am`, `23 ko`, and `nhi 9am ki kijiye`. It keeps the agreed date during a time correction and asks for confirmation of the resulting delivery window. Exact arrival times are unavailable. A handed-off chat shows that it is waiting for the desk.
 
+A customer can switch languages during the same chat. For example, replying in English with `hey could just send it day after tomorow..` after a Hinglish opener carries the requested date into an English reply that asks for the missing delivery window.
+
 ## Checkpoint 8 — Pilot evaluation
 
 The [public pilot pack](https://github.com/neeraj0786/aiopen-r2-datasets/releases/tag/dellivery-v1) can be replayed through the evaluator against a simulated TMS. The suite checks structured fields, TMS writes, and customer receipts. Silence, abuse, off-topic requests, and financial demands are scored against their expected handling. STOP is scored against the kickoff policy of immediate silence and an opt-out write.

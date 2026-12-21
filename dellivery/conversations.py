@@ -18,13 +18,14 @@ from dellivery.actions import (
 )
 from dellivery.brands import DEFAULT, BrandPolicy
 from dellivery.intake import NdrEvent, NdrIntake
+from dellivery.language import reply_language
 from dellivery.outcomes import (
     WITHDRAWALS, AddressDraft, contains_payment_credentials, parse_address, requested_outcomes,
 )
 from dellivery.policy import ABUSE, FINANCIAL, is_off_topic
 from dellivery.replies import CONCISE_OPENERS, OPENERS, OUTCOME_COPY, REPLIES
 from dellivery.scheduling import (
-    IST, NO, SLOT_CLOSE, YES, command, contains, is_opt_out, language_for, normalize,
+    IST, NO, SLOT_CLOSE, YES, command, contains, is_opt_out, normalize,
     parse_slot, valid_slot,
 )
 from dellivery.tms import Write
@@ -325,7 +326,7 @@ class Conversations:
             return Turn(silence=True)
 
         policy = self.policy_for(self.stored_brand(brand, sealed))
-        detected = language_for(text, language)
+        detected, explicit_switch = reply_language(text, language)
         if detected not in policy.languages:
             await self._record(conn, conversation_id, "customer", stored_text)
             await self._brand_language_handoff(conn, conversation_id, language)
@@ -343,6 +344,30 @@ class Conversations:
             return Turn(text=OUTCOME_COPY[language]["private"])
         await self._record(conn, conversation_id, "customer", raw)
         now = self.clock()
+        if explicit_switch:
+            reply = REPLIES[language]["language_ready"]
+            has_draft = (
+                awaiting or day is not None or slot is not None or pending_clock is not None or sealed_address is not None
+            )
+            if existing is None and has_draft and kind not in policy.actions:
+                await self._policy_event(conn, conversation_id, "brand_action_handoff")
+                return await self._handoff(conn, conversation_id, language)
+            if existing is None and kind == "reattempt":
+                if day is not None and not valid_slot(day, slot, now):
+                    await self._proposal(conn, conversation_id, None, None, False, 0)
+                    reply += " " + REPLIES[language]["invalid"]
+                elif awaiting or pending_clock is not None or (day is None) != (slot is None):
+                    prompt = (
+                        REPLIES[language]["time_meridiem"] if pending_clock is not None
+                        else self._schedule_prompt(language, day, slot)
+                    )
+                    reply += " " + prompt
+            elif existing is None and awaiting:
+                summary = OUTCOME_COPY[language][f"confirm_{kind}"]
+                if kind == "address_update":
+                    summary = summary.format(**asdict(AddressDraft.decode(self.cipher.decrypt(sealed_address))))
+                reply += " " + summary
+            return Turn(text=reply)
         requested = requested_outcomes(text)
         draft = AddressDraft.decode(self.cipher.decrypt(sealed_address)) if sealed_address else AddressDraft()
         updated_address = parse_address(raw, draft) if kind == "address_update" or "address_update" in requested else draft
@@ -427,12 +452,9 @@ class Conversations:
             await self._proposal(conn, conversation_id, day, slot, complete, 0, pending_clock=pending)
             if question is not None:
                 return Turn(text=REPLIES[language][question])
-            reply = (
-                self._summary(language, "confirm", day, slot) if complete
-                else REPLIES[language]["day" if day is None else "slot"]
-            )
+            reply = self._schedule_prompt(language, day, slot)
             if details.exact_time:
-                reply = REPLIES[language]["window_only"] + " " + reply
+                reply += " " + REPLIES[language]["window_only"]
             return Turn(text=reply)
 
         if verb in YES and awaiting:
@@ -467,7 +489,8 @@ class Conversations:
             return Turn()
         clarification_count += 1
         if clarification_count >= 2:
-            return await self._handoff(conn, conversation_id, language)
+            result = await self._handoff(conn, conversation_id, language)
+            return Turn(text=REPLIES[language]["schedule_handoff"]) if kind == "reattempt" else result
         if kind == "reattempt":
             if day is not None and not valid_slot(day, None, now):
                 day = None
@@ -478,8 +501,8 @@ class Conversations:
                 conn, conversation_id, day, slot, complete, clarification_count, pending_clock=pending_clock,
             )
             reply = (
-                self._summary(language, "confirm", day, slot) if complete
-                else REPLIES[language]["day" if day is None else "time_meridiem" if pending_clock else "slot"]
+                REPLIES[language]["time_meridiem"] if day is not None and pending_clock
+                else self._schedule_prompt(language, day, slot)
             )
             return Turn(text=reply)
         await self._proposal(conn, conversation_id, None, None, False, clarification_count)
@@ -734,6 +757,15 @@ class Conversations:
     @staticmethod
     def _summary(language, template, day, slot) -> str:
         return REPLIES[language][template].format(day=day.strftime("%d-%m-%Y"), slot=REPLIES[language][slot])
+
+    def _schedule_prompt(self, language: str, day: date | None, slot: str | None) -> str:
+        copy = REPLIES[language]
+        if day is None:
+            return copy["day_for_slot"].format(slot=copy[slot]) if slot is not None else copy["day"]
+        if slot is None:
+            label = f"{day:%A}, {day.day} {day:%B}" if language == "en" else day.strftime("%d-%m-%Y")
+            return copy["slot_for_day"].format(day=label)
+        return self._summary(language, "confirm", day, slot)
 
 
 def contact_identity(customer: dict) -> str | None:

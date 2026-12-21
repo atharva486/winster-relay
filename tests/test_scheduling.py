@@ -69,3 +69,11 @@ def test_meridiem_continuation_and_day_number_across_month_end():
 def test_explicit_out_of_window_date_does_not_fall_back_to_a_date_fragment(text):
     result = parse_slot(normalize(text), TODAY)
     assert result.day is None and result.day_problem
+
+
+def test_typo_repair_still_rejects_a_negated_relative_date():
+    rejected = parse_slot("not day after tomorow at 9am", TODAY)
+    assert rejected.day is None and rejected.day_problem
+    boundary = parse_slot("send it after tomorow at 9am", TODAY)
+    assert boundary.day is None and boundary.day_problem
+    assert parse_slot("tomato", TODAY).day is None

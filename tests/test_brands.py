@@ -181,3 +181,19 @@ def test_duplicate_start_uses_current_allowed_language_and_preserves_original_op
             assert [event["text"] for event in events if event["event"] == "opener"] == [tamil]
 
     asyncio.run(run())
+
+
+def test_language_switch_does_not_restate_a_newly_disallowed_proposal(database):
+    async def run():
+        async with database() as connect:
+            gateway = Gateway()
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"brand-test", gateway, lambda: NOW)
+            case, _ = await service.start("fixture-awb", KEY)
+            assert "confirm" in await service.message(case, "Tomorrow morning")
+            service.brands = parse_brand_policies('{"Fixture":{"actions":["rto"]}}')
+            reply = await service.message(case, "Please reply in English.")
+            assert "delivery desk" in reply and "confirm" not in reply
+            assert await service.message(case, "Yes") is None
+            assert gateway.writes == []
+
+    asyncio.run(run())

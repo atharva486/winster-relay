@@ -599,3 +599,84 @@ def test_out_of_window_date_correction_invalidates_prior_consent_target(database
                 ]
 
     asyncio.run(run())
+
+
+def test_screenshot_english_switch_and_typo_preserve_delivery_context(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client, awb="hinglish-first")
+                assert "Aapka parcel" in case["messages"][0]["text"]
+                for message in ("hey could just send it day after tomorow..", "i said day after tomorow"):
+                    result = await send(client, case, message)
+                    assert result.json() == {"messages": [{
+                        "text": "Got it, Wednesday, 23 December. Would morning, afternoon, or evening work best?",
+                    }]}
+                    assert gateway.writes == []
+
+                # A bare acknowledgement while the window is missing must not book anything.
+                incomplete = await send(client, case, "ok")
+                assert "Wednesday, 23 December" in incomplete.json()["messages"][0]["text"]
+                assert gateway.writes == []
+                window = await send(client, case, "after lunch works")
+                assert "23-12-2026 in the afternoon" in window.json()["messages"][0]["text"]
+                assert gateway.writes == []
+                accepted = await send(client, case, "yes please")
+                assert "scheduled for 23-12-2026 in the afternoon" in accepted.json()["messages"][0]["text"]
+                assert list(gateway.bookings.values()) == [
+                    ("reattempt", {"awb": "hinglish-first", "date": "2026-12-23", "slot": "afternoon"}),
+                ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("request_text", "acknowledgement", "confirmation"), [
+    ("Could you please reply in English?", "Of course. I’ll reply in English.", "Yes"),
+    ("हिंदी में जवाब दें", "ज़रूर, मैं हिंदी में जवाब दूँगा।", "हाँ, सही है"),
+    ("தமிழில் பதிலளிக்கவும்", "சரி, தமிழில் பதிலளிக்கிறேன்.", "ஆம், சரி"),
+])
+def test_explicit_language_switch_repeats_pending_proposal_in_new_language(
+    database, request_text, acknowledgement, confirmation,
+):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client, awb="hinglish-first")
+                await send(client, case, "parso subah")
+                await send(client, case, "checking")
+                switch = (await send(client, case, request_text)).json()["messages"][0]["text"]
+                assert switch.startswith(acknowledgement) and "23-12-2026" in switch
+                assert gateway.writes == []
+                await send(client, case, confirmation)
+                assert len(gateway.bookings) == 1
+
+    asyncio.run(run())
+
+
+def test_language_switch_keeps_an_unresolved_clock_question(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test"
+            ) as client:
+                case = await open_case(client, awb="hinglish-first")
+                await send(client, case, "9 baje")
+                reply = await send(client, case, "Please reply in English.")
+                assert "AM or PM" in reply.json()["messages"][0]["text"]
+                day = await send(client, case, "AM")
+                assert day.json() == {"messages": [{
+                    "text": "Which day works for the morning window? The courier can arrive any time in that window.",
+                }]}
+                assert gateway.writes == []
+
+    asyncio.run(run())
