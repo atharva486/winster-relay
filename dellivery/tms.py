@@ -4,7 +4,7 @@ import asyncio
 import hmac
 import random
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
@@ -35,7 +35,7 @@ class Write:
     """Persist key and exact body before dispatch, along with the replay deadline."""
 
     key: str
-    body: bytes
+    body: bytes = field(repr=False)
     replay_until: datetime | None
 
     def __post_init__(self) -> None:

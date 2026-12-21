@@ -2,7 +2,11 @@
 name = "dellivery-ndr"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["httpx==0.28.1", "psycopg[binary]==3.2.13"]
+dependencies = [
+    "cryptography>=46,<49",
+    "httpx==0.28.1",
+    "psycopg[binary]==3.2.13",
+]
 
 [dependency-groups]
 dev = ["pytest==8.4.2"]
