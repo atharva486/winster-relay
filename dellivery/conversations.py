@@ -73,7 +73,7 @@ class Conversations:
         self.gateway = gateway
         self.clock = clock
         self.intake = NdrIntake(connection, cipher, secret)
-        self.actions = ActionStore(connection, cipher)
+        self.actions = ActionStore(connection, cipher, on_acknowledged=self._persist_receipt)
 
     def _hash(self, value: bytes) -> bytes:
         return hmac.digest(self.secret, value, "sha256")
@@ -148,9 +148,14 @@ class Conversations:
             await self._record(conn, conversation_id, "opener", opener_text)
             return conversation_id, opener_text
 
-    async def message(self, conversation_id: UUID, text: str) -> str | None:
+    async def message(
+        self, conversation_id: UUID, text: str, *, client_message_id: UUID | None = None,
+    ) -> str | None:
         async with self.connection() as conn, conn.transaction():
-            turn = await self._turn(conn, conversation_id, text)
+            turn = (
+                await self._browser_turn(conn, conversation_id, client_message_id, text)
+                if client_message_id is not None else await self._turn(conn, conversation_id, text)
+            )
             if turn.text is not None:
                 await self._record(conn, conversation_id, "agent", turn.text)
 
@@ -185,12 +190,72 @@ class Conversations:
                 reply = (await self._handoff(conn, conversation_id, language)).text
                 await self._record(conn, conversation_id, "agent", reply)
                 return reply
-            reply = (
-                self._summary(language, "done", day, slot) if kind == "reattempt"
-                else OUTCOME_COPY[language][f"done_{kind}"]
-            )
+            saved = await (await conn.execute(
+                "SELECT sealed_text FROM conversation_messages WHERE conversation_id = %s AND role = 'receipt'",
+                (conversation_id,),
+            )).fetchone()
+            if saved is not None:
+                return self.cipher.decrypt(saved[0]).decode()
+            reply = self._receipt(language, kind, day, slot)
             await self._record(conn, conversation_id, "receipt", reply)
             return reply
+
+    async def _persist_receipt(self, conn, claim: ClaimedAction) -> None:
+        if claim.kind == "opt_out":
+            return
+        row = await (await conn.execute(
+            """
+            SELECT c.id, c.contact_digest, c.language, c.proposal_date, c.proposal_slot
+            FROM conversations c JOIN ndr_shipments s ON s.active_incident_id = c.incident_id
+            WHERE c.tenant_id = %s AND c.action_id = %s AND NOT c.handoff FOR UPDATE OF c
+            """,
+            (claim.tenant_id, claim.id),
+        )).fetchone()
+        if row is None:
+            return
+        conversation_id, contact, language, day, slot = row
+        if contact is not None and not (await self._preference(conn, claim.tenant_id, contact))[0]:
+            await self._record(conn, conversation_id, "receipt", self._receipt(language, claim.kind, day, slot))
+
+    def _receipt(self, language, kind, day, slot) -> str:
+        if kind == "reattempt":
+            return self._summary(language, "done", day, slot)
+        return OUTCOME_COPY[language][f"done_{kind}"]
+
+    async def _browser_turn(self, conn, conversation_id: UUID, message_id: UUID, text: str) -> Turn:
+        row = await (await conn.execute(
+            "SELECT tenant_id FROM conversations WHERE id = %s FOR UPDATE", (conversation_id,)
+        )).fetchone()
+        if row is None:
+            raise ConversationError(404)
+        tenant, = row
+        digest = self._hash(b"web-turn:" + conversation_id.bytes + text.encode())
+        duplicate = await (await conn.execute(
+            """
+            SELECT request_digest, action_id, silent, sealed_pin_check FROM customer_chat_turns
+            WHERE conversation_id = %s AND client_message_id = %s
+            """,
+            (conversation_id, message_id),
+        )).fetchone()
+        if duplicate is not None:
+            original, action_id, silent, sealed_pin = duplicate
+            if not hmac.compare_digest(original, digest):
+                raise ConversationError(409)
+            pin_check = None
+            if sealed_pin is not None:
+                revision, pin = json.loads(self.cipher.decrypt(sealed_pin))
+                pin_check = PinCheck(tenant, revision, pin)
+            return Turn(action_id=action_id, silence=silent, pin_check=pin_check)
+
+        turn = await self._turn(conn, conversation_id, text)
+        pin_check = None
+        if turn.pin_check is not None:
+            pin_check = self.cipher.encrypt(json.dumps([turn.pin_check.revision, turn.pin_check.pincode]).encode())
+        await conn.execute(
+            "INSERT INTO customer_chat_turns VALUES (%s, %s, %s, %s, %s, %s)",
+            (conversation_id, message_id, digest, turn.action_id, turn.silence, pin_check),
+        )
+        return turn
 
     async def _turn(self, conn, conversation_id: UUID, raw: str) -> Turn:
         row = await (await conn.execute(
@@ -366,6 +431,7 @@ class Conversations:
                 FROM conversations c JOIN ndr_shipments s ON s.id = c.shipment_id
                 WHERE c.id = %s AND c.tenant_id = %s AND c.proposal_revision = %s
                   AND c.proposal_kind = 'address_update' AND c.action_id IS NULL AND NOT c.handoff
+                  AND NOT c.awaiting_confirmation
                   AND s.active_incident_id = c.incident_id
                 FOR UPDATE OF c
                 """,

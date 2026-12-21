@@ -56,9 +56,11 @@ class ActionStore:
         self,
         connection: Callable[[], AbstractAsyncContextManager[AsyncConnection]],
         cipher: Fernet,
+        *, on_acknowledged: Callable[[AsyncConnection, ClaimedAction], Awaitable[None]] | None = None,
     ) -> None:
         self._connection = connection
         self._cipher = cipher
+        self._on_acknowledged = on_acknowledged
 
     async def enqueue(self, conn: AsyncConnection, action: ConfirmedAction) -> UUID:
         """Call inside the same transaction that records customer confirmation."""
@@ -185,6 +187,8 @@ class ActionStore:
             if result.rowcount == 0:
                 return False
             await _record_event(conn, claim.id, outcome, claim.claim_no)
+            if outcome == "acknowledged" and self._on_acknowledged is not None:
+                await self._on_acknowledged(conn, claim)
             return True
 
     def open_write(self, claim: ClaimedAction) -> Write:

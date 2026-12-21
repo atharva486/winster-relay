@@ -38,7 +38,25 @@ The live serviceability and write endpoints still need verification.
 
 The optional desk API offers authenticated filters, shipment timelines, takeover, and operator replies. A taken-over conversation keeps incoming messages visible to the desk and blocks automated writes before transmission. STOP also blocks operator replies. Operator sessions use an HttpOnly cookie and CSRF validation for mutations.
 
-The follow-up sweep can create one inbox reminder after two hours without a reply and route unresolved conversations to the desk after 24 hours of inactivity. It skips opted-out, historical, superseded, and evaluator cases. Evaluator and operational conversations require separate TMS keys. Resolved cases remain available for review, and desk mutations are blocked. Desk metrics cover the operational conversation cohort and report outbound contact and verified rescue as unavailable without delivery evidence. The browser screens, periodic sweeps, and external customer invitations are pending.
+The follow-up sweep can create one inbox reminder after two hours without a reply and route unresolved conversations to the desk after 24 hours of inactivity. It skips opted-out, historical, superseded, and evaluator cases. Evaluator and operational conversations require separate TMS keys. Resolved cases remain available for review, and desk mutations are blocked. Desk metrics cover the operational conversation cohort and report outbound contact and verified rescue as unavailable without delivery evidence.
+
+## Checkpoint 7 — Browser walkthrough
+
+The React desk displays the queue, metrics, conversation, and shipment timeline. Open a case, choose **Chat link**, and follow the private link into a mobile customer inbox. Issuing another link replaces the previous one. Browser turns carry a request ID so reconnects do not repeat the customer turn or booking. The local demo starts a follow-up worker and uses a persistent simulated TMS, which drops the first response to each accepted re-attempt.
+
+Use a disposable PostgreSQL 16 database and Node 22.12 or later:
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
+uv sync --locked
+WINSTER_DEMO_DATABASE_URL=postgresql://localhost/winster_demo \
+WINSTER_DEMO_PASSWORD=local-walkthrough \
+WINSTER_DEMO_SECRET=replace-with-a-stable-local-secret-of-at-least-32-bytes \
+uv run --locked python -m dellivery.demo
+```
+
+Open `http://127.0.0.1:8765/` and sign in as `Fatima` with the configured demo password. In the unreachable case, open its chat link, suggest tomorrow morning, change to afternoon, then confirm. The desk timeline shows one acknowledged booking after two send authorizations. The simulator makes no real shipment or messaging calls. External invitations, live TMS access, and public hosting remain pending.
 
 ## Run the checks
 

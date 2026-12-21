@@ -10,6 +10,7 @@ from fastapi import APIRouter, FastAPI, Request, Response
 from pydantic import BaseModel, Field
 
 from dellivery.conversations import ConversationError
+from dellivery.customer_chat import CustomerChat
 from dellivery.desk import Desk
 
 COOKIE = "winster_desk"
@@ -40,7 +41,7 @@ def _digest(value: str) -> bytes:
     return hashlib.sha256(value.encode()).digest()
 
 
-def attach_desk(app: FastAPI, desk: Desk, access: DeskAccess) -> None:
+def attach_desk(app: FastAPI, desk: Desk, access: DeskAccess, chat: CustomerChat | None = None) -> None:
     router = APIRouter(prefix="/api/desk")
 
     async def operator(request: Request, *, mutate: bool = False) -> str:
@@ -127,5 +128,12 @@ def attach_desk(app: FastAPI, desk: Desk, access: DeskAccess) -> None:
     async def reply(request: Request, conversation_id: UUID, body: Reply):
         await desk.reply(conversation_id, await operator(request, mutate=True), body.text)
         return Response(status_code=204)
+
+    if chat is not None:
+        @router.post("/cases/{conversation_id}/chat-link")
+        async def chat_link(request: Request, conversation_id: UUID, response: Response):
+            await operator(request, mutate=True)
+            response.headers["Cache-Control"] = "no-store"
+            return {"token": await chat.issue(desk.tenant_id, conversation_id)}
 
     app.include_router(router)

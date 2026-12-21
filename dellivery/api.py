@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from dellivery.conversations import ConversationError, Conversations
+from dellivery.customer_chat import CustomerChat, attach_customer_chat, attach_frontend
 from dellivery.desk import Desk
 from dellivery.desk_api import DeskAccess, attach_desk
 from dellivery.intake import IntakeError
@@ -49,6 +51,7 @@ def response_messages(text: str | None) -> list[Message]:
 def create_app(
     conversations: Conversations, *, enable_eval: bool | None = None,
     desk_config: tuple[Desk, DeskAccess] | None = None,
+    chat: CustomerChat | None = None, frontend: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Winster Relay")
 
@@ -71,7 +74,11 @@ def create_app(
         return JSONResponse(status_code=409, content={"detail": "Ambiguous incident"})
 
     if desk_config is not None:
-        attach_desk(app, *desk_config)
+        attach_desk(app, *desk_config, chat)
+    if chat is not None:
+        attach_customer_chat(app, chat)
+    if frontend is not None:
+        attach_frontend(app, frontend)
     if enable_eval is None:
         enable_eval = os.getenv("ENABLE_EVAL_HOOKS", "").casefold() in {"1", "true"}
     if not enable_eval:
