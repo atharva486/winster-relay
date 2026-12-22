@@ -23,7 +23,9 @@ services:
       WINSTER_DEMO_DATABASE_URL: postgresql://winster:winster-internal-demo@database/winster_demo
       WINSTER_DEMO_PASSWORD: ${WINSTER_DEMO_PASSWORD:?Set the local operator password}
       WINSTER_DEMO_SECRET: ${WINSTER_DEMO_SECRET:?Set a stable demo secret of at least 32 bytes}
-      ENABLE_EVAL_HOOKS: "false"
+      ENABLE_EVAL_HOOKS: ${ENABLE_EVAL_HOOKS:-false}
+      WINSTER_SANDBOX_API_KEY: ${WINSTER_SANDBOX_API_KEY:-}
+      WINSTER_NDR_SINCE: ${WINSTER_NDR_SINCE:-}
       WINSTER_BRAND_POLICIES: ${WINSTER_BRAND_POLICIES:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/', timeout=3)"]

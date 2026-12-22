@@ -527,6 +527,9 @@ class Conversations:
                 body.update(date=day.isoformat(), slot=slot)
             elif kind == "address_update":
                 body.update(asdict(draft))
+                city = (context.get("address") or {}).get("city")
+                if city:
+                    body["city"] = city
             action = ConfirmedAction(
                 tenant, ship, incident, revision, 0, kind,
                 json.dumps(body, ensure_ascii=False).encode(), self.gateway.replay_window_seconds,
@@ -673,7 +676,19 @@ class Conversations:
         )
 
     async def _send(self, claim: ClaimedAction, write: Write) -> None:
-        api_key = await self._api_key(claim.tenant_id)
+        async with self.connection() as conn:
+            sealed_key, sealed_context = await (await conn.execute(
+                """
+                SELECT t.sealed_tms_key, i.sealed_context
+                FROM tms_actions a JOIN conversation_tenants t ON t.id = a.tenant_id
+                JOIN ndr_incidents i ON i.id = a.incident_id
+                WHERE a.id = %s
+                """,
+                (claim.id,),
+            )).fetchone()
+        api_key = self.cipher.decrypt(sealed_key).decode()
+        incident_ref = json.loads(self.cipher.decrypt(sealed_context))["ndr_id"].strip()
+        write = replace(write, incident_ref=incident_ref)
         if claim.kind == "address_update" and not await self.gateway.pin_serviceable(
             api_key, json.loads(write.body)["pincode"]
         ):

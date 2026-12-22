@@ -20,7 +20,7 @@ Use the [chat test cases](docs/chat-test-cases.md) to check language changes, te
 
 The transport retries throttled or transient reads within a deadline. Every attempt reserves capacity through PostgreSQL. Writes carry the same idempotency key and body on replay. If a response is lost and the replay window is unknown or expired, the transport reports that the outcome needs reconciliation. Pagination follows adapter-provided cursors and detects cycles.
 
-The mock TMS tests cover a write committed before its response was dropped. The PostgreSQL test verifies that concurrent connections share the 30-request limit, that background work uses at most 10 slots, and that reservations expire after one minute. On 22 December 2026, authoritative DNS returned no A, AAAA, or CNAME record for the supplied sandbox hostname. The cached pilot pack does not include the wire contract. Live routes, authentication, and the replay horizon are pending a reachable sandbox or an official contract.
+The mock TMS tests cover a write committed before its response was dropped. The PostgreSQL test verifies that concurrent connections share the 30-request limit, that background work uses at most 10 slots, and that reservations expire after one minute. The replacement sandbox uses Bearer authentication and accepts a stable idempotency header. Live verification booked one synthetic shipment after the first successful write response was deliberately dropped. A separate live check replayed the same key after 31 seconds and still found one booking. The adapter bounds replay to 30 seconds. The sandbox documentation does not specify a retention period for idempotency keys.
 
 ## Checkpoint 2 — Durable write-back
 
@@ -34,11 +34,11 @@ The intake scanner commits each feed page to PostgreSQL. Stable cursors can resu
 
 The newest attempt controls shipment write eligibility. A later NDR cancels an unsent action from an earlier incident when the worker checks it. An expired claim that may already have reached the TMS goes to reconciliation. Tied latest incidents are held for review until a newer attempt establishes a current incident. Consent writes remain eligible across supersession.
 
-The local verification imported 2,000 records from the pilot pack and added zero duplicates when it replayed all 40 pages. Operational polling can open chats from the normalized feed after a complete scan. A failed page leaves intake records available for retry, and a newer active attempt takes precedence before a chat opens. The live feed adapter and periodic scheduler still need to be connected.
+The local verification imported 2,000 records from the pilot pack and added zero duplicates when it replayed all 40 pages. Operational polling can open chats from the normalized feed after a complete scan. A failed page leaves intake records available for retry, and a newer active attempt takes precedence before a chat opens. Sandbox mode polls open NDRs when an explicit operational cutoff is configured.
 
 ## Checkpoint 4 — Evaluator conversations
 
-The FastAPI app factory exposes both evaluator routes when `ENABLE_EVAL_HOOKS=true`. It takes a gateway dependency so the tests can run through the real API, PostgreSQL, and write-back worker using a simulated TMS. Keep the flag disabled until a deployment has a verified live gateway.
+The FastAPI app factory exposes both evaluator routes when `ENABLE_EVAL_HOOKS=true`. It takes a gateway dependency so the tests can run through the real API, PostgreSQL, and write-back worker using a simulated TMS. In sandbox mode, the evaluator uses the key supplied on each start request. Use separate operational and evaluator tenants.
 
 This slice supports a confirmed re-attempt in English, Hinglish, Hindi, and Tamil. Changing the day or slot requires a fresh confirmation. After STOP the tenant stops sending messages to that contact across incidents and queues one opt-out write. Credentials and transcripts are encrypted.
 
@@ -46,7 +46,7 @@ This slice supports a confirmed re-attempt in English, Hinglish, Hindi, and Tami
 
 Address correction collects a house or flat identifier, locality, landmark, and six-digit pincode. It checks serviceability through the gateway before asking for confirmation and again before write-back. A late check can only update the proposal revision that requested it. Prepaid requests and returns require explicit confirmation. The prepaid receipt confirms that the link request was accepted and makes no payment claim.
 
-The live serviceability and write endpoints still need verification.
+Live evaluator probes verified serviceability, address correction, prepaid, return, opt-out, and re-attempt. The adapter checks the current NDR and shipment status before the first shipment mutation. For address writes the adapter carries forward the shipment’s city.
 
 ## Checkpoint 6 — Desk and follow-up backend
 
@@ -70,7 +70,7 @@ WINSTER_DEMO_SECRET=replace-with-a-stable-local-secret-of-at-least-32-bytes \
 uv run --locked python -m dellivery.demo
 ```
 
-Open `http://127.0.0.1:8765/` and sign in as `Fatima` with the configured demo password. In the unreachable case, open its chat link, suggest tomorrow morning, change to afternoon, then confirm. The desk timeline shows one acknowledged booking after two send authorizations. The simulator makes no real shipment or messaging calls. External invitations, live TMS access, and public hosting remain pending.
+Open `http://127.0.0.1:8765/` and sign in as `Fatima` with the configured demo password. In the unreachable case, open its chat link, suggest tomorrow morning, change to afternoon, then confirm. The desk timeline shows one acknowledged booking after two send authorizations. The simulator makes no real shipment or messaging calls. External invitations and public hosting remain pending.
 
 The chat accepts natural scheduling replies such as `parso 9am`, `23 ko`, and `nhi 9am ki kijiye`. It keeps the agreed date during a time correction and asks for confirmation of the resulting delivery window. Exact arrival times are unavailable. A handed-off chat shows that it is waiting for the desk.
 
@@ -87,7 +87,7 @@ uv run --locked python -m dellivery.eval /path/to/dellivery_pack_v1.zip
 
 The scorer emits aggregate JSON and deletes its temporary test schema. It reports the complete public regression and a deterministic template partition. Public examples informed development. Add `--allocated-cost-inr` to calculate cost per accepted recovery action. Cost per verified rescue requires actual delivery evidence.
 
-GitHub Actions runs the PostgreSQL suite and the production React build on pushes and pull requests. The Compose service is a local demo. Live routing and hosting require the sandbox checks listed in the walkthrough.
+GitHub Actions runs the PostgreSQL suite and the production React build on pushes and pull requests. The Compose service is a local demo. Use the sandbox deployment settings below to connect the live TMS.
 
 ## Checkpoint 9 — Local load check
 
@@ -120,3 +120,21 @@ DELLIVERY_TEST_DATABASE_URL=postgresql://localhost/dellivery_test uv run --locke
 ```
 
 To see the evaluator slice in isolation with the test database set, run `uv run --locked pytest -q tests/test_eval.py`.
+
+
+## Run against the Dellivery sandbox
+
+The sandbox contract is served at [the replacement sandbox URL](https://d2fx6o52qv8n2b.cloudfront.net/). Create an operational tenant there and store its API key in your environment or hosting secret store.
+
+Deploy the Dockerfile with a dedicated PostgreSQL database and HTTPS. Configure:
+
+| Environment variable | Purpose |
+| --- | --- |
+| `WINSTER_SANDBOX_API_KEY` | Operational tenant key. Enables the sandbox gateway. |
+| `WINSTER_DEMO_DATABASE_URL` | Dedicated PostgreSQL connection string for the deployment. The app applies migrations at startup. |
+| `WINSTER_DEMO_SECRET` | Stable secret of at least 32 bytes for database encryption and tenant identities. |
+| `WINSTER_DEMO_PASSWORD` | Password for the Fatima operator login. |
+| `WINSTER_NDR_SINCE` | Optional ISO timestamp with timezone. Enables polling and limits automatic conversations to eligible NDR attempts on or after this cutoff. |
+| `ENABLE_EVAL_HOOKS` | Set to `true` on the authorized evaluator deployment. Start requests supply a separate sandbox key. |
+
+The Dockerfile serves port 8765. Live operator cookies require HTTPS. The browser demo defaults to the simulator when the sandbox key is absent. Use a separate database when switching to the sandbox so test and operational state stay isolated.

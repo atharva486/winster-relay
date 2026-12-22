@@ -22,4 +22,4 @@ Track the 30-minute invitation SLA when a real outbound channel is connected. Me
 
 ## Live acceptance
 
-The browser walkthrough uses a synthetic TMS. Live acceptance requires an available sandbox host, authenticated endpoint probes, verified serviceability and deduplication behavior, provider-backed outbound invitations, and an authorized hosted deployment with HTTPS. Keep evaluator credentials separate from operational tenants.
+The browser walkthrough uses a synthetic TMS. The replacement sandbox was verified through both evaluator routes, including a reattempt whose first successful write response was deliberately dropped and safely replayed. Public HTTPS hosting and provider-backed outbound invitations remain separate rollout steps. Keep evaluator credentials separate from operational tenants.

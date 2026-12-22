@@ -1,4 +1,4 @@
-"""Runnable loopback-only demo. The simulated TMS never calls a remote carrier."""
+"""Application wiring for the local simulator or the Dellivery sandbox."""
 
 import asyncio
 import base64
@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import logging
 import os
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -24,9 +24,10 @@ from dellivery.conversations import Conversations
 from dellivery.customer_chat import CustomerChat
 from dellivery.desk import Desk
 from dellivery.desk_api import DeskAccess
-from dellivery.intake import NdrEvent
+from dellivery.intake import IntakeError, NdrEvent
 from dellivery.quota import PostgresQuota
-from dellivery.tms import TmsRejected, TmsTransport
+from dellivery.sandbox import SANDBOX_URL, SandboxGateway
+from dellivery.tms import Page, TmsError, TmsRejected, TmsTransport
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_KEY = "winster-demo-ops"
@@ -160,13 +161,32 @@ def build_demo():
     pool = AsyncConnectionPool(dsn, min_size=4, max_size=16, timeout=5, kwargs={"autocommit": True}, open=False)
     connection = pool.connection
     cipher = Fernet(base64.urlsafe_b64encode(hmac.digest(secret, b"demo-encryption", "sha256")))
+    operational_key = os.environ.get("WINSTER_SANDBOX_API_KEY")
+    sandbox_client = None
+    gateway = DemoGateway(connection)
+    poll_since = None
+    if operational_key:
+        if operational_key in {DEMO_KEY, EVAL_KEY}:
+            raise ValueError("A sandbox tenant key is required")
+        since = os.environ.get("WINSTER_NDR_SINCE")
+        if since:
+            poll_since = datetime.fromisoformat(since)
+            if poll_since.utcoffset() is None:
+                raise ValueError("WINSTER_NDR_SINCE must include a timezone")
+        sandbox_client = httpx.AsyncClient(base_url=SANDBOX_URL, trust_env=False)
+        gateway = SandboxGateway(
+            sandbox_client, hmac.digest(secret, b"sandbox-quota", "sha256"),
+            PostgresQuota(connection).acquire, replay_window_seconds=30,
+        )
     service = Conversations(
-        connection, cipher, hmac.digest(secret, b"demo-identity", "sha256"), DemoGateway(connection),
+        connection, cipher, hmac.digest(secret, b"demo-identity", "sha256"), gateway,
         brands=parse_brand_policies(os.getenv("WINSTER_BRAND_POLICIES")),
     )
-    desk = Desk(service, service.tenant_for_key(DEMO_KEY))
+    operator_tenant = service.tenant_for_key(operational_key or DEMO_KEY)
+    desk = Desk(service, operator_tenant)
     app = create_app(
-        service, desk_config=(desk, DeskAccess("Fatima", password, secure_cookie=False)),
+        service, enable_eval=None if sandbox_client else False,
+        desk_config=(desk, DeskAccess("Fatima", password, secure_cookie=bool(sandbox_client))),
         chat=CustomerChat(service), frontend=ROOT / "frontend" / "dist",
     )
 
@@ -181,25 +201,47 @@ def build_demo():
                 LOG.warning("Demo worker will retry after %s", type(exc).__name__)
             await asyncio.sleep(5)
 
+    async def poll_feed():
+        async def fetch(cursor):
+            page = await gateway.fetch_page(operational_key, cursor)
+            return Page(tuple(event for event in page.items if event.attempted_at >= poll_since), page.next_cursor)
+
+        while True:
+            try:
+                await service.poll_ndrs(operational_key, fetch)
+            except (TmsError, IntakeError, psycopg.OperationalError) as exc:
+                LOG.warning("NDR poll will retry after %s", type(exc).__name__)
+            await asyncio.sleep(60)
+
     @asynccontextmanager
     async def lifespan(_app):
-        async with pool:
+        async with pool, (sandbox_client if sandbox_client else nullcontext()):
             await pool.wait(timeout=15)
             await migrate(connection)
             async with connection() as conn:
                 tenants = await (await conn.execute("SELECT id FROM conversation_tenants")).fetchall()
             allowed = {service.tenant_for_key(key) for key in (DEMO_KEY, EVAL_KEY)}
-            if any(tenant not in allowed for (tenant,) in tenants):
-                raise RuntimeError("Use a separate database for the demo and keep its encryption secret stable")
-            for awb in SHIPMENTS:
-                await service.start(awb, DEMO_KEY)
-            task = asyncio.create_task(follow_ups())
+            if sandbox_client:
+                if any(tenant in allowed for (tenant,) in tenants):
+                    raise RuntimeError("Use a separate database for the live sandbox")
+                async with connection() as conn, conn.transaction():
+                    await service._register_tenant(conn, operator_tenant, operational_key, False)
+            else:
+                if any(tenant not in allowed for (tenant,) in tenants):
+                    raise RuntimeError("Use a separate database for the demo and keep its encryption secret stable")
+                for awb in SHIPMENTS:
+                    await service.start(awb, DEMO_KEY)
+            tasks = [asyncio.create_task(follow_ups())]
+            if poll_since is not None:
+                tasks.append(asyncio.create_task(poll_feed()))
             try:
                 yield
             finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+                for task in tasks:
+                    task.cancel()
+                for task in tasks:
+                    with suppress(asyncio.CancelledError):
+                        await task
 
     app.router.lifespan_context = lifespan
     return app

@@ -45,6 +45,7 @@ class Write:
     key: str
     body: bytes = field(repr=False)
     replay_until: datetime | None
+    incident_ref: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not self.key.strip():
@@ -61,6 +62,7 @@ class TmsTransport:
         api_key: str,
         quota_secret: bytes,
         acquire: Callable[..., Awaitable[None]],
+        headers: dict[str, str] | None = None,
     ) -> None:
         if not api_key or not quota_secret:
             raise ValueError("TMS API key and quota secret are required")
@@ -69,6 +71,7 @@ class TmsTransport:
         self._client = client
         self._key_digest = hmac.digest(quota_secret, api_key.encode(), "sha256")
         self._acquire = acquire
+        self._headers = dict(headers or {})
 
     async def read(
         self, path: str, *, background: bool = False, timeout: float = 30
@@ -139,10 +142,10 @@ class TmsTransport:
                         method,
                         path,
                         content=write.body if write else None,
-                        headers={
+                        headers=self._headers | ({
                             "Content-Type": "application/json",
                             "Idempotency-Key": write.key,
-                        } if write else None,
+                        } if write else {}),
                         follow_redirects=False,
                     )
             except TimeoutError:
