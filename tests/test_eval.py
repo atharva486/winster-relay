@@ -12,7 +12,7 @@ from dellivery.api import create_app
 from dellivery.conversations import Conversations
 from dellivery.intake import NdrEvent
 from dellivery.quota import PostgresQuota
-from dellivery.tms import TmsTransport, TmsUnavailable
+from dellivery.tms import Page, TmsTransport, TmsUnavailable
 
 NOW = datetime(2026, 12, 21, 4, tzinfo=UTC)
 START = "/api/eval/conversations"
@@ -755,5 +755,59 @@ def test_realistic_chat_variations_preserve_consent_and_confirm_the_written_outc
                 assert list(gateway.bookings.values()) == [
                     ("reattempt", {"awb": awb, "date": "2026-12-22", "slot": slot}),
                 ]
+
+    asyncio.run(run())
+
+
+def test_operational_poll_opens_only_current_incidents_after_a_complete_scan(database):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            original = await gateway.find_ndr("en-first", "fixture-tenant")
+            replacement = replace(original, external_id="latest", attempt_no=2, context=json.dumps({
+                **json.loads(original.context), "ndr_id": "latest",
+            }).encode())
+            changed_contact = replace(original, context=json.dumps({
+                **json.loads(original.context), "customer": {"phone": "9999900001"},
+            }).encode())
+            prepaid = await gateway.find_ndr("en-prepaid", "fixture-tenant")
+            prepaid = replace(prepaid, context=json.dumps({
+                **json.loads(prepaid.context), "payment_mode": "PREPAID",
+            }).encode())
+            key = "operational-feed-key"
+
+            async def interrupted(cursor):
+                if cursor is not None:
+                    raise TmsUnavailable("fixture interrupted")
+                return Page((original,), "second")
+
+            async def complete(cursor):
+                return Page((original,), "second") if cursor is None else Page((replacement, prepaid), None)
+
+            async def corrected(cursor):
+                return Page((changed_contact,), None)
+
+            async def conflicting(cursor):
+                return Page((changed_contact,), "second") if cursor is None else Page((original,), None)
+
+            with pytest.raises(TmsUnavailable):
+                await service.poll_ndrs(key, interrupted)
+            assert await service.poll_ndrs(key, corrected) == 0
+            assert await service.poll_ndrs(key, conflicting) == 0
+            async with connect() as conn:
+                assert await (await conn.execute("SELECT count(*) FROM conversations")).fetchone() == (0,)
+
+            assert await service.poll_ndrs(key, complete) == 2
+            assert await service.poll_ndrs(key, complete) == 0
+            async with connect() as conn:
+                assert await (await conn.execute(
+                    """
+                    SELECT i.attempt_no, c.is_evaluation, m.role
+                    FROM conversations c JOIN ndr_incidents i ON c.incident_id = i.id
+                    JOIN conversation_messages m ON m.conversation_id = c.id
+                    """
+                )).fetchall() == [(2, False, "opener")]
+            assert gateway.writes == []
 
     asyncio.run(run())

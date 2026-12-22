@@ -28,7 +28,7 @@ from dellivery.scheduling import (
     IST, NO, SLOT_CLOSE, command, is_confirmation, contains, is_opt_out, normalize,
     parse_slot, valid_slot,
 )
-from dellivery.tms import Write
+from dellivery.tms import Page, Write
 
 
 class Gateway(Protocol):
@@ -100,19 +100,78 @@ class Conversations:
             raise ConversationError(404)
         tenant = self.tenant_for_key(api_key)
         async with self.connection() as conn, conn.transaction():
-            await conn.execute(
-                """
-                INSERT INTO conversation_tenants (id, sealed_tms_key, is_evaluation)
-                VALUES (%s, %s, %s) ON CONFLICT DO NOTHING
-                """,
-                (tenant, self.cipher.encrypt(api_key.encode()), evaluation),
-            )
-            stored_mode, = await (await conn.execute(
-                "SELECT is_evaluation FROM conversation_tenants WHERE id = %s", (tenant,)
-            )).fetchone()
-            if stored_mode != evaluation:
-                raise ConversationError(409)
+            await self._register_tenant(conn, tenant, api_key, evaluation)
             await self.intake.ingest(conn, tenant, event, historical=False)
+        return await self._open_incident(tenant, event, evaluation=evaluation)
+
+    async def poll_ndrs(
+        self, api_key: str, fetch: Callable[[str | None], Awaitable[Page[NdrEvent]]],
+    ) -> int | None:
+        """Open eligible chats after a complete scan and return the number of new NDRs."""
+        tenant = self.tenant_for_key(api_key)
+        async with self.connection() as conn, conn.transaction():
+            await self._register_tenant(conn, tenant, api_key, False)
+        observed: dict[str, tuple[NdrEvent, str | None]] = {}
+        ineligible: set[str] = set()
+
+        async def collect(cursor: str | None) -> Page[NdrEvent]:
+            page = await fetch(cursor)
+            for event in page.items:
+                context = json.loads(event.context)
+                identity = contact_identity(context["customer"])
+                previous = observed.get(event.external_id)
+                if context["payment_mode"] != "COD" or (previous is not None and previous[1] != identity):
+                    ineligible.add(event.external_id)
+                observed[event.external_id] = (event, identity)
+            return page
+
+        scanned = await self.intake.scan(tenant, collect, historical=False, resumable_cursors=False)
+        if scanned is None:
+            return None
+        async with self.connection() as conn:
+            pending = await (await conn.execute(
+                """
+                SELECT i.sealed_context
+                FROM ndr_shipments s
+                JOIN ndr_incidents i ON i.id = s.active_incident_id
+                WHERE s.tenant_id = %s AND NOT i.historical AND NOT EXISTS (
+                    SELECT 1 FROM conversations c WHERE c.tenant_id = s.tenant_id AND c.incident_id = i.id
+                )
+                ORDER BY i.attempted_at, i.id
+                """,
+                (tenant,),
+            )).fetchall()
+        for (sealed,) in pending:
+            context = json.loads(self.cipher.decrypt(sealed))
+            external_id = context["ndr_id"].strip()
+            observation = observed.get(external_id)
+            if observation is None or external_id in ineligible or context["payment_mode"] != "COD":
+                continue
+            try:
+                await self._open_incident(tenant, observation[0], evaluation=False)
+            except ConversationError as exc:
+                if exc.status != 409:
+                    raise
+                # An incident can be superseded or report a changed contact.
+        return scanned
+
+    async def _register_tenant(self, conn, tenant: UUID, api_key: str, evaluation: bool) -> None:
+        await conn.execute(
+            """
+            INSERT INTO conversation_tenants (id, sealed_tms_key, is_evaluation)
+            VALUES (%s, %s, %s) ON CONFLICT DO NOTHING
+            """,
+            (tenant, self.cipher.encrypt(api_key.encode()), evaluation),
+        )
+        stored_mode, = await (await conn.execute(
+            "SELECT is_evaluation FROM conversation_tenants WHERE id = %s", (tenant,)
+        )).fetchone()
+        if stored_mode != evaluation:
+            raise ConversationError(409)
+
+    async def _open_incident(
+        self, tenant: UUID, event: NdrEvent, *, evaluation: bool,
+    ) -> tuple[UUID, str | None]:
         async with self.connection() as conn, conn.transaction():
             ship, incident, active, sealed = await self.intake.resolve_incident(conn, tenant, event)
             if active != incident:

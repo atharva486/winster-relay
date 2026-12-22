@@ -20,7 +20,7 @@ Use the [chat test cases](docs/chat-test-cases.md) to check language changes, te
 
 The transport retries throttled or transient reads within a deadline. Every attempt reserves capacity through PostgreSQL. Writes carry the same idempotency key and body on replay. If a response is lost and the replay window is unknown or expired, the transport reports that the outcome needs reconciliation. Pagination follows adapter-provided cursors and detects cycles.
 
-The mock TMS tests cover a write committed before its response was dropped. The PostgreSQL test verifies that concurrent connections share the 30-request limit, that background work uses at most 10 slots, and that reservations expire after one minute. The live sandbox hostname could not resolve on 21 December 2026. Fixtures use synthetic paths. Live routes, authentication, and the replay horizon are pending.
+The mock TMS tests cover a write committed before its response was dropped. The PostgreSQL test verifies that concurrent connections share the 30-request limit, that background work uses at most 10 slots, and that reservations expire after one minute. On 22 December 2026, authoritative DNS returned no A, AAAA, or CNAME record for the supplied sandbox hostname. The cached pilot pack does not include the wire contract. Live routes, authentication, and the replay horizon are pending a reachable sandbox or an official contract.
 
 ## Checkpoint 2 — Durable write-back
 
@@ -34,7 +34,7 @@ The intake scanner commits each feed page to PostgreSQL. Stable cursors can resu
 
 The newest attempt controls shipment write eligibility. A later NDR cancels an unsent action from an earlier incident when the worker checks it. An expired claim that may already have reached the TMS goes to reconciliation. Tied latest incidents are held for review until a newer attempt establishes a current incident. Consent writes remain eligible across supersession.
 
-The local verification imported 2,000 records from the pilot pack and added zero duplicates when it replayed all 40 pages. Live sandbox mapping and the periodic poll scheduler are pending.
+The local verification imported 2,000 records from the pilot pack and added zero duplicates when it replayed all 40 pages. Operational polling can open chats from the normalized feed after a complete scan. A failed page leaves intake records available for retry, and a newer active attempt takes precedence before a chat opens. The live feed adapter and periodic scheduler still need to be connected.
 
 ## Checkpoint 4 — Evaluator conversations
 
