@@ -154,6 +154,7 @@ async def migrate(connection):
 def build_demo():
     dsn = os.environ["WINSTER_DEMO_DATABASE_URL"]
     password = os.environ["WINSTER_DEMO_PASSWORD"]
+    operator = os.environ.get("WINSTER_DEMO_OPERATOR", "Fatima").strip()
     secret = os.environ["WINSTER_DEMO_SECRET"].encode()
     if len(secret) < 32:
         raise ValueError("WINSTER_DEMO_SECRET needs at least 32 bytes")
@@ -186,7 +187,7 @@ def build_demo():
     desk = Desk(service, operator_tenant)
     app = create_app(
         service, enable_eval=None if sandbox_client else False,
-        desk_config=(desk, DeskAccess("Fatima", password, secure_cookie=bool(sandbox_client))),
+        desk_config=(desk, DeskAccess(operator, password, secure_cookie=bool(sandbox_client))),
         chat=CustomerChat(service), frontend=ROOT / "frontend" / "dist",
     )
 

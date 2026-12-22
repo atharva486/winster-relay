@@ -133,7 +133,8 @@ Deploy the Dockerfile with a dedicated PostgreSQL database and HTTPS. Configure:
 | `WINSTER_SANDBOX_API_KEY` | Operational tenant key. Enables the sandbox gateway. |
 | `WINSTER_DEMO_DATABASE_URL` | Dedicated PostgreSQL connection string for the deployment. The app applies migrations at startup. |
 | `WINSTER_DEMO_SECRET` | Stable secret of at least 32 bytes for database encryption and tenant identities. |
-| `WINSTER_DEMO_PASSWORD` | Password for the Fatima operator login. |
+| `WINSTER_DEMO_OPERATOR` | Operator login name. Defaults to Fatima. |
+| `WINSTER_DEMO_PASSWORD` | Password for the configured operator. |
 | `WINSTER_NDR_SINCE` | Optional ISO timestamp with timezone. Enables polling and limits automatic conversations to eligible NDR attempts on or after this cutoff. |
 | `ENABLE_EVAL_HOOKS` | Set to `true` on the authorized evaluator deployment. Start requests supply a separate sandbox key. |
 

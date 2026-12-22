@@ -22,6 +22,7 @@ services:
     environment:
       WINSTER_DEMO_DATABASE_URL: postgresql://winster:winster-internal-demo@database/winster_demo
       WINSTER_DEMO_PASSWORD: ${WINSTER_DEMO_PASSWORD:?Set the local operator password}
+      WINSTER_DEMO_OPERATOR: ${WINSTER_DEMO_OPERATOR:-Fatima}
       WINSTER_DEMO_SECRET: ${WINSTER_DEMO_SECRET:?Set a stable demo secret of at least 32 bytes}
       ENABLE_EVAL_HOOKS: ${ENABLE_EVAL_HOOKS:-false}
       WINSTER_SANDBOX_API_KEY: ${WINSTER_SANDBOX_API_KEY:-}
