@@ -77,3 +77,26 @@ def test_typo_repair_still_rejects_a_negated_relative_date():
     boundary = parse_slot("send it after tomorow at 9am", TODAY)
     assert boundary.day is None and boundary.day_problem
     assert parse_slot("tomato", TODAY).day is None
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("yes confirm", True),
+    ("ji thik hai book kar dijiye", True),
+    ("ji ha", True),
+    ("hi ha", False),
+    ("yes confirm?", False),
+    ("Confirm? Please.", False),
+    ("yes confirm but tomorrow", False),
+    ("do not confirm", False),
+])
+def test_consent_requires_a_complete_affirmative_utterance(text, expected):
+    from dellivery.scheduling import is_confirmation
+
+    assert is_confirmation(text, booking=True) is expected
+
+
+def test_booking_words_do_not_approve_a_non_delivery_action():
+    from dellivery.scheduling import is_confirmation
+
+    assert not is_confirmation("book it")
+    assert not is_confirmation("ji thik hai book kar dijiye")

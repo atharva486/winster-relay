@@ -209,7 +209,7 @@ function Ops({ session, logout }: { session: Session; logout: () => void }) {
                 </li>)}</ol></div>
             </div>
             {caseData.owner_name === session.operator && (caseData.status === 'human' || caseData.status === 'handoff') &&
-              <Composer key={caseData.id} submit={text => act('messages', { text })} disabled={busy} />}
+              <div>{caseData.action_status !== 'acknowledged' && <p className="muted inset">Booking unconfirmed. Check the timeline before promising a delivery window.</p>}<Composer key={caseData.id} submit={text => act('messages', { text })} disabled={busy} /></div>}
           </> : <p className="empty">{selected ? 'Loading shipment…' : 'Select a case to see its conversation and timeline.'}</p>}
         </section>
       </div>

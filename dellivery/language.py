@@ -21,7 +21,7 @@ LANGUAGE_REQUEST = re.compile(
 )
 HINGLISH = frozenset(
     "haan kal aaj parso parson subah dopahar dupehar shaam sham bhej bhejo bhejiye nahi nhi nahin baje "
-    "kijiye galat paas karo chahiye kar theek thik mein mujhe sakte hain hai bolo".split()
+    "kijiye dijiye galat paas karo chahiye kar theek thik mein mujhe sakte hain hai bolo".split()
 )
 ENGLISH = frozenset(
     "i you it my could can would send deliver delivery parcel receive said just would want need please "
@@ -47,6 +47,8 @@ def reply_language(text: str, current: str) -> tuple[str, bool]:
         return "ta", False
     if hindi and (len(hindi) >= 2 or len(english) < 3):
         return "hi", False
+    if re.fullmatch(r"(?:ji|jee) (?:ha|haan|han)[.!?]*", text):
+        return "hinglish", False
     hinglish = words & HINGLISH
     if hinglish and len(english) < len(hinglish) + 3:
         return "hinglish", False

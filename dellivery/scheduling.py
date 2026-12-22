@@ -45,6 +45,21 @@ def command(text: str) -> str:
     return " ".join(re.sub(r"[,!.?।;:]+", " ", text).split())
 
 
+def is_confirmation(text: str, *, booking: bool = False) -> bool:
+    if "?" in text:
+        return False
+    words = command(text)
+    if words in YES or words in {"ji ha", "ji haan", "jee haan"}:
+        return True
+    booking_words = r"|book it|book kar (?:dijiye|do)" if booking else ""
+    return re.fullmatch(
+        r"(?:(?:yes|yeah|ok|okay|sure|ji|jee|haan|han|ha) )?"
+        r"(?:(?:theek|thik|sahi) hai )?"
+        rf"(?:confirm(?: it)?|go ahead|(?:confirm )?kar (?:dijiye|do){booking_words})(?: please)?",
+        words,
+    ) is not None
+
+
 def is_opt_out(text: str) -> bool:
     for clause in re.split(r"[,!.?।;:]+", text):
         verb = command(clause)
@@ -218,6 +233,8 @@ def _negated(text: str, match: re.Match) -> bool:
 
 
 def _requested_time(text: str) -> tuple[str | None, str | None, bool, time | None]:
+    if re.search(r"(?<!\w)(?:only|strictly)\s+(?:after|before)\b", text):
+        return None, "time_unavailable", False, None
     slots = set()
     for slot, words in SLOT_WORDS.items():
         for word in words:

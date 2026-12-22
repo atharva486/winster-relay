@@ -680,3 +680,27 @@ def test_language_switch_keeps_an_unresolved_clock_question(database):
                 assert gateway.writes == []
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("turns", "awb"), [
+    (["yes", "23rd evening", "yes confirm"], "hinglish-first"),
+    (["ji ha", "parso?", "raat ke around after 6pm?", "ji thik hai book kar dijiye"], "en-first"),
+])
+def test_reported_confirmation_phrases_book_only_the_confirmed_window(database, turns, awb):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test",
+            ) as client:
+                case = await open_case(client, awb=awb)
+                for text in turns[:-1]:
+                    assert (await send(client, case, text)).status_code == 200
+                    assert gateway.writes == []
+                for _ in range(2):
+                    assert (await send(client, case, turns[-1])).status_code == 200
+                assert list(gateway.bookings.values()) == [
+                    ("reattempt", {"awb": awb, "date": "2026-12-23", "slot": "evening"}),
+                ]
+    asyncio.run(run())

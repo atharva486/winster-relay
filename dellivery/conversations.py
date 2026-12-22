@@ -25,7 +25,7 @@ from dellivery.outcomes import (
 from dellivery.policy import ABUSE, FINANCIAL, is_off_topic
 from dellivery.replies import CONCISE_OPENERS, OPENERS, OUTCOME_COPY, REPLIES
 from dellivery.scheduling import (
-    IST, NO, SLOT_CLOSE, YES, command, contains, is_opt_out, normalize,
+    IST, NO, SLOT_CLOSE, command, is_confirmation, contains, is_opt_out, normalize,
     parse_slot, valid_slot,
 )
 from dellivery.tms import Write
@@ -309,6 +309,7 @@ class Conversations:
         ) = row
         text = normalize(raw)
         verb = command(text)
+        confirms = is_confirmation(text, booking=kind == "reattempt")
         stop = is_opt_out(text)
         has_payment_credentials = contains_payment_credentials(text)
         stored_text = "[payment credentials omitted]" if has_payment_credentials else raw
@@ -382,7 +383,7 @@ class Conversations:
             return await self._handoff(conn, conversation_id, language)
         withdrew = verb in NO or contains(text, WITHDRAWALS)
         if existing is not None:
-            if verb in YES:
+            if confirms:
                 return Turn(action_id=existing)
             change = bool(requested - {kind}) or (
                 kind == "reattempt" and details.mentioned
@@ -429,7 +430,7 @@ class Conversations:
         if selected in {"prepaid", "rto"}:
             await self._proposal(conn, conversation_id, None, None, True, 0, kind=selected)
             return Turn(text=OUTCOME_COPY[language][f"confirm_{selected}"])
-        if selected == "address_update" or (kind == "address_update" and not schedule and verb not in YES):
+        if selected == "address_update" or (kind == "address_update" and not schedule and not confirms):
             misses = clarification_count + 1 if updated_address == draft else 0
             return await self._stage_address(conn, conversation_id, tenant, language, updated_address, misses)
 
@@ -457,7 +458,7 @@ class Conversations:
                 reply += " " + REPLIES[language]["window_only"]
             return Turn(text=reply)
 
-        if verb in YES and awaiting:
+        if confirms and awaiting:
             if kind == "reattempt" and not valid_slot(day, slot, now):
                 await self._proposal(conn, conversation_id, None, None, False, clarification_count)
                 return Turn(text=REPLIES[language]["invalid"])
@@ -481,7 +482,7 @@ class Conversations:
             )
             return Turn(action_id=action_id)
 
-        if verb in YES and kind == "address_update":
+        if confirms and kind == "address_update":
             misses = 0 if draft.complete else clarification_count + 1
             return await self._stage_address(conn, conversation_id, tenant, language, draft, misses)
 
