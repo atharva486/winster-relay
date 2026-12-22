@@ -37,6 +37,11 @@ def test_common_customer_date_and_clock_phrasing(text, day, slot):
         ("at 9", "time_meridiem"),
         ("9am or 3pm", "time_unclear"),
         ("9am evening", "time_unclear"),
+        ("tomorrow evening at 2pm", "time_unclear"),
+        ("tomorrow morning at 17:30", "time_unclear"),
+        ("tomorrow at 6pm only", "time_unavailable"),
+        ("tomorrow strictly at 6pm", "time_unavailable"),
+        ("tomorrow exactly at 6pm", "time_unavailable"),
         ("not 9am", "time_unclear"),
         ("23:00", "time_unavailable"),
         ("3am", "time_unavailable"),
@@ -88,6 +93,10 @@ def test_typo_repair_still_rejects_a_negated_relative_date():
     ("Confirm? Please.", False),
     ("yes confirm but tomorrow", False),
     ("do not confirm", False),
+    ("yep, that works 👍", True),
+    ("👍", False),
+    ("yep, that works if you come after 6", False),
+    ("sure, go ahead?", False),
 ])
 def test_consent_requires_a_complete_affirmative_utterance(text, expected):
     from dellivery.scheduling import is_confirmation

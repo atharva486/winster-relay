@@ -28,6 +28,7 @@ ENGLISH = frozenset(
     "tomorrow today instead after from in day days work which afternoon morning evening switch".split()
 )
 ENGLISH_DAY = frozenset({"tomorrow", "today"})
+ROMAN_TAMIL = frozenset({"naalaiku", "naalaikku", "kaalai", "madhiyam", "maalai", "aamam"})
 
 
 def explicit_language(text: str) -> str | None:
@@ -52,6 +53,9 @@ def reply_language(text: str, current: str) -> tuple[str, bool]:
     hinglish = words & HINGLISH
     if hinglish and len(english) < len(hinglish) + 3:
         return "hinglish", False
+    roman_tamil = words & ROMAN_TAMIL
+    if roman_tamil and len(english) < 3 and (current == "ta" or len(roman_tamil) >= 2):
+        return "ta", False
     if words & ENGLISH_DAY or len(english) >= 2 or text.rstrip(".!?") == "yes please":
         return "en", False
     return current, False

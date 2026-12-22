@@ -9,14 +9,14 @@ from zoneinfo import ZoneInfo
 IST = ZoneInfo("Asia/Kolkata")
 SLOT_CLOSE = {"morning": time(12), "afternoon": time(17), "evening": time(21)}
 SLOT_WORDS = {
-    "morning": ("morning", "before noon", "before lunch", "subah", "सुबह", "காலை"),
-    "afternoon": ("afternoon", "after lunch", "dopahar", "dupehar", "दोपहर", "மதியம்"),
-    "evening": ("evening", "shaam", "sham", "शाम", "மாலை"),
+    "morning": ("morning", "before noon", "before lunch", "subah", "सुबह", "காலை", "kaalai"),
+    "afternoon": ("afternoon", "after lunch", "dopahar", "dupehar", "दोपहर", "மதியம்", "madhiyam"),
+    "evening": ("evening", "evng", "shaam", "sham", "शाम", "மாலை", "maalai"),
 }
 DAY_WORDS = {
     2: ("day after tomorrow", "in two days", "two days from now", "in 2 days", "2 days from now",
         "parso", "parson", "परसों", "परसो", "நாளை மறுநாள்"),
-    1: ("tomorrow", "kal", "कल", "நாளை"),
+    1: ("tomorrow", "kal", "कल", "நாளை", "naalaiku", "naalaikku"),
     0: ("today", "aaj", "आज", "இன்று", "இன்னைக்கு"),
 }
 YES = {
@@ -24,6 +24,10 @@ YES = {
     "हाँ", "हां", "हाँ सही है", "जी हाँ", "हाँ पक्का", "ஆம்", "ஆம் சரி", "சரி", "ஆமாம்",
     "ok", "okay", "theek hai", "thik hai", "haan theek hai", "kar dijiye", "ठीक है",
 }
+CHAT_YES = frozenset({
+    "yeah", "yep", "yup", "sure", "that works", "haan pakka", "ji haan kar dijiye",
+    "जी हाँ कर दीजिए", "हाँ कर दीजिए", "ஆமாம் உறுதி செய்யுங்கள்", "aamam",
+})
 NO = {"no", "no thanks", "nahi", "nhi", "nahin", "नहीं", "வேண்டாம்", "இல்லை"}
 STOP = {
     "stop", "unsubscribe", "opt out", "opt-out", "stop messaging me", "stop sending messages",
@@ -49,13 +53,15 @@ def is_confirmation(text: str, *, booking: bool = False) -> bool:
     if "?" in text:
         return False
     words = command(text)
-    if words in YES or words in {"ji ha", "ji haan", "jee haan"}:
+    # A trailing thumbs-up can decorate an affirmative. An emoji alone is ambiguous.
+    words = words.removesuffix(" 👍").rstrip()
+    if words in YES or words in CHAT_YES or words in {"ji ha", "ji haan", "jee haan"}:
         return True
     booking_words = r"|book it|book kar (?:dijiye|do)" if booking else ""
     return re.fullmatch(
-        r"(?:(?:yes|yeah|ok|okay|sure|ji|jee|haan|han|ha) )?"
+        r"(?:(?:yes|yeah|yep|yup|ok|okay|sure|ji|jee|haan|han|ha) )?"
         r"(?:(?:theek|thik|sahi) hai )?"
-        rf"(?:confirm(?: it)?|go ahead|(?:confirm )?kar (?:dijiye|do){booking_words})(?: please)?",
+        rf"(?:confirm(?: it)?|go ahead|that works|(?:confirm )?kar (?:dijiye|do){booking_words})(?: please)?",
         words,
     ) is not None
 
@@ -155,6 +161,10 @@ CLOCK = re.compile(
     r"(?<![\w:-])(?:(at)\s+)?([0-9]{1,2})(?::([0-9]{2})(?![0-9]))?"
     r"\s*(?:(a\.?m\.?|p\.?m\.?)|(baje|बजे|மணி))?(?![\w:-])"
 )
+RESTRICTED_TIME = re.compile(
+    r"\b(?:(?:only|strictly|exactly)\s+(?:after|before|at)|no (?:earlier|later) than)\b"
+    r"|\b(?:after|before|at)\s+[0-9]{1,2}(?::[0-9]{2})?\s*(?:[ap]\.?m\.?)?\s+only\b"
+)
 
 
 def parse_slot(text: str, today: date, pending_clock: time | None = None) -> ScheduleDetails:
@@ -233,7 +243,7 @@ def _negated(text: str, match: re.Match) -> bool:
 
 
 def _requested_time(text: str) -> tuple[str | None, str | None, bool, time | None]:
-    if re.search(r"(?<!\w)(?:only|strictly)\s+(?:after|before)\b", text):
+    if RESTRICTED_TIME.search(text):
         return None, "time_unavailable", False, None
     slots = set()
     for slot, words in SLOT_WORDS.items():
@@ -259,6 +269,8 @@ def _requested_time(text: str) -> tuple[str | None, str | None, bool, time | Non
             continue
         if question is not None:
             return None, question, False, None
+        if (at or meridiem or minute) and slots and resolved not in slots:
+            return None, "time_unclear", False, None
         clock_slots.add(resolved)
 
     if len(clock_slots) > 1 or len(pending) > 1 or (pending and clock_slots):

@@ -14,6 +14,8 @@ docker compose up --build
 
 Open `http://127.0.0.1:8765/` and sign in as `Fatima` with the configured password. Keep the same demo secret across restarts so the stored transcripts remain readable. Set `WINSTER_PORT` if the local port is occupied. Follow the [walkthrough script](docs/walkthrough.md) for the browser demo, wrong-reschedule role-play, and rollout measurements.
 
+Use the [chat test cases](docs/chat-test-cases.md) to check language changes, texting shorthand, consent, and the shipment timeline.
+
 ## Checkpoint 1 — TMS transport
 
 The transport retries throttled or transient reads within a deadline. Every attempt reserves capacity through PostgreSQL. Writes carry the same idempotency key and body on replay. If a response is lost and the replay window is unknown or expired, the transport reports that the outcome needs reconciliation. Pagination follows adapter-provided cursors and detects cycles.

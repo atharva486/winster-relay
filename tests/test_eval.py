@@ -704,3 +704,56 @@ def test_reported_confirmation_phrases_book_only_the_confirmed_window(database, 
                     ("reattempt", {"awb": awb, "date": "2026-12-23", "slot": "evening"}),
                 ]
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("awb", "turns", "confirmation", "slot", "receipt"), [
+    pytest.param("hinglish-first", [("tmrw after lunch pls", "22-12-2026", "afternoon")],
+                 "yep, that works 👍", "afternoon", "is scheduled", id="english-texting-switch"),
+    pytest.param("en-first", [("KAL evng plz", "22-12-2026", "shaam")],
+                 "haan, pakka", "evening", "schedule ho gayi", id="hinglish-codeswitch"),
+    pytest.param("en-first", [("कल सुबह ९ बजे", "22-12-2026", "गारंटी नहीं")],
+                 "जी हाँ, कर दीजिए।", "morning", "तय हो गई", id="hindi-script-clock"),
+    pytest.param("hi-first", [("நாளை மாலை", "22-12-2026", "மாலை")],
+                 "ஆமாம், உறுதி செய்யுங்கள்.", "evening", "திட்டமிடப்பட்டுள்ளது", id="tamil-script-switch"),
+    pytest.param("en-first", [("naalaikku kaalai pls", "22-12-2026", "காலை")],
+                 "aamam", "morning", "திட்டமிடப்பட்டுள்ளது", id="romanized-tamil-switch"),
+    pytest.param("en-first", [
+        ("tomorrow around 6pm", "22-12-2026", "any time in that window"),
+        ("actually after 6pm only", "isn't available"),
+        ("yes", "22 December", "morning, afternoon, or evening"),
+        ("evening at 2pm", "Which one time or delivery window"),
+        ("evening is fine", "22-12-2026", "Please confirm"),
+    ], "sure, go ahead", "evening", "is scheduled", id="hard-cutoff-invalidates-old-proposal"),
+    pytest.param("en-first", [
+        ("tomorrow evening", "22-12-2026", "evening"),
+        ("yes?", "22-12-2026", "Please confirm"),
+        ("actually afternoon", "22-12-2026", "afternoon"),
+    ], "yup, confirm it", "afternoon", "is scheduled", id="question-and-slot-correction"),
+])
+def test_realistic_chat_variations_preserve_consent_and_confirm_the_written_outcome(
+    database, awb, turns, confirmation, slot, receipt,
+):
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            service = Conversations(connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test",
+            ) as client:
+                case = await open_case(client, awb=awb)
+                for message, *expected in turns:
+                    response = await send(client, case, message)
+                    assert response.status_code == 200
+                    reply = response.json()["messages"][0]["text"]
+                    assert all(fragment in reply for fragment in expected), reply
+                    assert gateway.writes == []
+
+                response = await send(client, case, confirmation)
+                assert response.status_code == 200
+                assert receipt in response.json()["messages"][0]["text"]
+                assert (await send(client, case, confirmation)).status_code == 200
+                assert list(gateway.bookings.values()) == [
+                    ("reattempt", {"awb": awb, "date": "2026-12-22", "slot": slot}),
+                ]
+
+    asyncio.run(run())

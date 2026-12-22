@@ -36,6 +36,8 @@ SHIPMENTS = {
     "DEMO-LANGUAGE-SWITCH": ("Hearth & Hill", "CUSTOMER_NOT_REACHABLE", "hinglish", "9000000105"),
     "DEMO-CONFIRM-EN": ("Hearth & Hill", "CUSTOMER_NOT_REACHABLE", "hinglish", "9000000106"),
     "DEMO-CONFIRM-HINGLISH": ("Studio Finch", "COD_NOT_READY", "en", "9000000107"),
+    "DEMO-TEXTING": ("Studio Finch", "CUSTOMER_NOT_REACHABLE", "en", "9000000108"),
+    "DEMO-MIXED-LANGUAGE": ("Monsoon Goods", "CUSTOMER_NOT_REACHABLE", "hi", "9000000109"),
     "DEMO-SOUTH": ("Monsoon Goods", "ADDRESS_ISSUE", "ta", "9000000102"),
     "DEMO-CASH": ("Studio Finch", "COD_NOT_READY", "en", "9000000103"),
     "DEMO-RETURN": ("Hearth & Hill", "CUSTOMER_REFUSED", "hi", "9000000104"),
