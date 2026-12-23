@@ -853,3 +853,60 @@ def test_booking_interpreter_cannot_bypass_a_pending_delivery_proposal(database)
                     ]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("gemini_available", [True, False])
+def test_reported_hinglish_booking_uses_the_window_and_survives_model_unavailability(database, gemini_available):
+    from dellivery.interpretation import GeminiBookingInterpreter
+
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            calls = []
+
+            def model(request):
+                calls.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+                if not gemini_available:
+                    return httpx.Response(429)
+                return httpx.Response(200, json={"candidates": [{
+                    "finishReason": "STOP",
+                    "content": {"parts": [{"functionCall": {"name": "confirm_delivery_window"}}]},
+                }]})
+
+            async with httpx.AsyncClient(
+                base_url="https://model.invalid", transport=httpx.MockTransport(model),
+            ) as model_client:
+                service = Conversations(
+                    connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW,
+                    interpreter=GeminiBookingInterpreter(model_client, "fixture-model"),
+                )
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test",
+                ) as client:
+                    case = await open_case(client, awb="hinglish-first")
+                    question = await send(client, case, "ji kya aap parso 11baje ke pehle kar sakte hain..")
+                    assert "AM" in question.json()["messages"][0]["text"]
+                    proposal = await send(client, case, "am")
+                    assert "23-12-2026 ko subah" in proposal.json()["messages"][0]["text"]
+                    assert "kabhi bhi aa sakta hai" in proposal.json()["messages"][0]["text"]
+                    assert not calls and not gateway.writes
+
+                    receipt = await send(client, case, "for sure..then boo the window the")
+                    if not gemini_available:
+                        assert not gateway.writes
+                        assert "confirm karein" in receipt.json()["messages"][0]["text"]
+                        receipt = await send(client, case, "yes sure")
+                    assert "schedule ho gayi" in receipt.json()["messages"][0]["text"]
+                    await send(client, case, "yes sure")
+                    assert calls == ["for sure then book the window"]
+                    assert list(gateway.bookings.values()) == [
+                        ("reattempt", {"awb": "hinglish-first", "date": "2026-12-23", "slot": "morning"}),
+                    ]
+
+            async with connect() as conn:
+                count, = await (await conn.execute(
+                    "SELECT count(*) FROM desk_events WHERE event = 'model_booking_requested'",
+                )).fetchone()
+                assert count == int(gemini_available)
+
+    asyncio.run(run())

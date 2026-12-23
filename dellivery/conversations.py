@@ -519,11 +519,12 @@ class Conversations:
                 reply += " " + REPLIES[language]["window_only"]
             return Turn(text=reply)
 
+        model_confirmed = False
         if awaiting and kind == "reattempt" and not confirms and self.interpreter is not None:
             if valid_slot(day, slot, now):
-                confirms = await self.interpreter.confirms(text)
+                model_confirmed = await self.interpreter.confirms(text)
 
-        if confirms and awaiting:
+        if (confirms or model_confirmed) and awaiting:
             now = self.clock()
             if kind == "reattempt" and not valid_slot(day, slot, now):
                 await self._proposal(conn, conversation_id, None, None, False, clarification_count)
@@ -545,6 +546,8 @@ class Conversations:
                 action_id = await self.actions.enqueue(conn, action)
             except ActionConflict:
                 return await self._handoff(conn, conversation_id, language)
+            if model_confirmed:
+                await self._policy_event(conn, conversation_id, "model_booking_requested")
             await conn.execute(
                 "UPDATE conversations SET action_id = %s, awaiting_confirmation = false WHERE id = %s",
                 (action_id, conversation_id),

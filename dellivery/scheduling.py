@@ -25,7 +25,7 @@ YES = {
     "ok", "okay", "theek hai", "thik hai", "haan theek hai", "kar dijiye", "ठीक है",
 }
 CHAT_YES = frozenset({
-    "yeah", "yep", "yup", "sure", "that works", "haan pakka", "ji haan kar dijiye",
+    "yeah", "yep", "yup", "sure", "yes sure", "for sure", "that works", "haan pakka", "ji haan kar dijiye",
     "जी हाँ कर दीजिए", "हाँ कर दीजिए", "ஆமாம் உறுதி செய்யுங்கள்", "aamam",
 })
 NO = {"no", "no thanks", "nahi", "nhi", "nahin", "नहीं", "வேண்டாம்", "இல்லை"}
@@ -163,9 +163,15 @@ CLOCK = re.compile(
     r"(?<![\w:-])(?:(at)\s+)?([0-9]{1,2})(?::([0-9]{2})(?![0-9]))?"
     r"\s*(?:(a\.?m\.?|p\.?m\.?)|(baje|बजे|மணி))?(?![\w:-])"
 )
+LOCAL_CLOCK_CUTOFF = (
+    r"[0-9]{1,2}(?::[0-9]{2})?\s*(?:baje|बजे|மணி|[ap]\.?m\.?)"
+    r"\s+(?:se|ke|से|के)\s+(?:pehle|baad|पहले|बाद)"
+)
 RESTRICTED_TIME = re.compile(
     r"\b(?:(?:only|strictly|exactly)\s+(?:after|before|at)|no (?:earlier|later) than)\b"
     r"|\b(?:after|before|at)\s+[0-9]{1,2}(?::[0-9]{2})?\s*(?:[ap]\.?m\.?)?\s+only\b"
+    rf"|(?<!\w)(?:sirf|सिर्फ)\s+{LOCAL_CLOCK_CUTOFF}(?!\w)"
+    rf"|\b{LOCAL_CLOCK_CUTOFF}\s+(?:hi|ही)(?!\w)"
 )
 
 

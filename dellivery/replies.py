@@ -35,7 +35,7 @@ REPLIES = {
         "language_ready": "Theek hai, main Hinglish mein reply karunga.",
         "schedule_handoff": "Din aur slot confirm nahi ho paaya. Main aapki chat delivery desk ko bhej raha hoon.",
         "invalid": "Aaj se agle teen din tak ek available slot chun lijiye. Sunday ko delivery nahi hai.",
-        "window_only": "Exact time fix nahi hota. Delivery window book kar sakte hain.",
+        "window_only": "Courier is poore slot mein kabhi bhi aa sakta hai. Kisi fixed time ki guarantee nahi hai.",
         "time_meridiem": "Aap AM keh rahe hain ya PM? Subah, dopahar ya shaam ka slot bhi bata sakte hain.",
         "time_unclear": "Kaunsa ek time ya delivery slot theek hai?",
         "time_unavailable": "Yeh time available nahi hai. Koi available subah, dopahar ya shaam ka slot chuniye.",

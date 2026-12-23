@@ -150,7 +150,9 @@ recognize, only while a valid reattempt proposal awaits consent. The request
 contains approved conversational words and a fixed classification prompt.
 Shipment details, chat history, addresses and credentials stay local.
 
-The model returns a confirmation or unclear decision. Scheduling, consent
-priority, eligibility, external writes and reply text still use the existing
-rules. A missing key, timeout, or invalid response leaves the local handling
-in place. API usage is subject to the selected provider project's quota and billing.
+Gemini can request the argument-free `confirm_delivery_window` tool. Winster
+Relay validates that request against the current proposal and uses its existing
+idempotent TMS write path. The timeline records a model-assisted booking request.
+OpenAI returns a classification through structured output. A missing key, timeout,
+or invalid response leaves the local handling in place. API usage is subject to
+the selected provider project's quota and billing.
