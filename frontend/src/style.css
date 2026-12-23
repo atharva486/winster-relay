@@ -12,3 +12,6 @@ input,select{min-width:0;width:100%;padding:.55rem .65rem;border:1px solid #cbd7
 .chat-card{width:min(100%,40rem);min-height:min(42rem,calc(100dvh - 2.4rem));display:flex;flex-direction:column;background:#fff;border:1px solid var(--line);border-radius:1rem;overflow:hidden;box-shadow:var(--shadow)}.chat-head{padding:1.05rem 1.2rem;background:#14392d;color:#fff}.chat-head h1{font-size:1.45rem;margin-top:.7rem}.chat-head p{color:#dbede0;font-size:.83rem;margin-top:.25rem}.chat-body{padding:.65rem 1rem 1rem;flex:1;min-height:16rem}.chat .bubble{max-width:86%}
 @media(max-width:900px){.metrics{grid-template-columns:repeat(3,1fr)}.detail-grid{grid-template-columns:1fr}.timeline{border-left:0;border-top:1px solid var(--line)}}
 @media(max-width:650px){.work{grid-template-columns:1fr}.headline{align-items:start}.metrics{grid-template-columns:repeat(2,1fr)}.case-head{align-items:start}.chat{padding:0}.chat-card{min-height:100dvh;width:100%;border:0;border-radius:0}}
+
+.chat-options { display: flex; flex-wrap: wrap; gap: .5rem; padding: .75rem 1rem; }
+.chat-options [aria-pressed="true"] { outline: 2px solid currentColor; }

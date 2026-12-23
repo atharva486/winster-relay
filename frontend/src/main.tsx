@@ -10,7 +10,12 @@ type EventEntry = { event: string; time: string; sequence: string; text?: string
 type Timeline = { case: Case; events: EventEntry[] }
 type Metrics = { chat_ready: number; replied: number; resolved: number; recovery_action_pct: number | null; median_resolution_seconds: number | null }
 type Session = { operator: string; csrf_token: string }
-type Thread = { messages: EventEntry[]; can_reply: boolean; language: string; operator: string | null; handoff: boolean }
+type ChatMenu = {
+  proposal_revision: number; awaiting_confirmation: boolean
+  days: { day: string; slots: ('morning' | 'afternoon' | 'evening')[] }[]
+}
+type ChatChoice = 'confirm' | 'desk'
+type Thread = { messages: EventEntry[]; can_reply: boolean; language: string; operator: string | null; handoff: boolean; menu?: ChatMenu | null }
 
 class ApiError extends Error {
   constructor(public status: number) { super(status === 503 ? 'The action is still pending. Try again shortly.' : 'This request could not be completed.') }
@@ -249,8 +254,10 @@ function Chat({ token }: { token: string }) {
   const [sendError, setSendError] = useState('')
   const [sending, setSending] = useState(false)
   const [composerVersion, setComposerVersion] = useState(0)
+  const [choosing, setChoosing] = useState(false)
+  const [chosenDay, setChosenDay] = useState('')
   const [pending, setPending] = useState<{
-    text: string; client_message_id: string; after: string
+    text: string; client_message_id: string; after: string; choice?: ChatChoice; revision?: number
   } | null>(null)
   const refresh = useCallback(async () => {
     try {
@@ -264,30 +271,42 @@ function Chat({ token }: { token: string }) {
   }, [token])
   useRefresh(refresh)
   useEffect(() => {
-    if (pending && thread?.messages.some(message =>
+    if (!sending && pending && (thread?.messages.some(message =>
       message.event === 'receipt' && BigInt(message.sequence) > BigInt(pending.after),
-    )) {
+    ) || (pending.choice === 'desk' && thread?.handoff))) {
       setPending(null); setSendError(''); setComposerVersion(value => value + 1)
     }
-  }, [pending, thread])
-  async function send(text: string) {
+  }, [pending, sending, thread])
+  async function send(text: string, choice?: ChatChoice, revision?: number) {
     setSending(true); setSendError('')
-    const body = pending?.text === text ? pending : {
-      text, client_message_id: crypto.randomUUID(), after: thread?.messages.at(-1)?.sequence ?? '0',
+    const body = pending?.text === text && pending.choice === choice && pending.revision === revision ? pending : {
+      text, choice, revision, client_message_id: crypto.randomUUID(), after: thread?.messages.at(-1)?.sequence ?? '0',
     }
     setPending(body)
     try {
-      await api('/api/chat/messages', post({ text: body.text, client_message_id: body.client_message_id }, {
+      await api('/api/chat/messages', post({
+        text: body.text, client_message_id: body.client_message_id, choice: body.choice, revision: body.revision,
+      }, {
         Authorization: `Bearer ${token}`,
       }))
       setPending(null)
       await refresh()
       return true
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) await refresh()
       setSendError(err instanceof ApiError ? err.message : 'Could not send. Try again.')
       return false
     } finally { setSending(false) }
   }
+  const menu = thread?.menu
+  const language = thread?.language ?? 'en'
+  const copy = {
+    en: ['Confirm', 'Choose day and time', 'Talk to delivery desk', 'morning', 'afternoon', 'evening'],
+    hinglish: ['Confirm karein', 'Din aur slot chunein', 'Delivery desk se baat karein', 'subah', 'dopahar', 'shaam'],
+    hi: ['पुष्टि करें', 'दिन और समय चुनें', 'डिलीवरी टीम से बात करें', 'सुबह', 'दोपहर', 'शाम'],
+    ta: ['உறுதிசெய்யவும்', 'நாளையும் நேரத்தையும் தேர்வு செய்யவும்', 'விநியோகக் குழுவுடன் பேசவும்', 'காலை', 'மதியம்', 'மாலை'],
+  }[language] ?? ['Confirm', 'Choose day and time', 'Talk to delivery desk', 'morning', 'afternoon', 'evening']
+  const slots = { morning: copy[3], afternoon: copy[4], evening: copy[5] }
   return <main className="chat"><section className="chat-card">
     <header className="chat-head"><Brand /><h1>Delivery chat</h1>
       <p>{thread?.operator ? `${thread.operator} · Delivery desk` :
@@ -298,6 +317,23 @@ function Chat({ token }: { token: string }) {
     </div>
     {loadError && <p className="error inset" role="alert">{loadError}</p>}
     {sendError && <p className="error inset" role="alert">{sendError}</p>}
+    {menu && <div className="chat-options" aria-label="Delivery options">
+      {menu.awaiting_confirmation && <button disabled={sending} onClick={() => void send(copy[0], 'confirm', menu.proposal_revision)}>{copy[0]}</button>}
+      <button className="secondary" disabled={sending} onClick={() => { setChoosing(!choosing); setChosenDay('') }}>{copy[1]}</button>
+      <button className="secondary" disabled={sending} onClick={() => void send(copy[2], 'desk')}>{copy[2]}</button>
+      {choosing && menu.days.map(({ day }) => {
+        const date = new Date(day + 'T00:00:00Z')
+        return <button className="secondary" key={day} disabled={sending} aria-pressed={chosenDay === day}
+          onClick={() => setChosenDay(day)}>{date.toLocaleDateString(language === 'hi' || language === 'ta' ? language : 'en-IN', {
+            weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC',
+          })}</button>
+      })}
+      {choosing && menu.days.find(option => option.day === chosenDay)?.slots.map(slot =>
+        <button className="secondary" key={slot} disabled={sending} onClick={async () => {
+          if (await send(`${chosenDay} ${slots[slot]}`)) setChoosing(false)
+        }}>{slots[slot]}</button>
+      )}
+    </div>}
     {thread?.can_reply && <Composer key={composerVersion} submit={send} disabled={sending} />}
     {thread && !thread.can_reply && <p className="inset muted">This conversation is closed.</p>}
   </section></main>

@@ -237,10 +237,11 @@ class Conversations:
 
     async def message(
         self, conversation_id: UUID, text: str, *, client_message_id: UUID | None = None,
+        choice: str | None = None, revision: int | None = None,
     ) -> str | None:
         async with self.connection() as conn, conn.transaction():
             turn = (
-                await self._browser_turn(conn, conversation_id, client_message_id, text)
+                await self._browser_turn(conn, conversation_id, client_message_id, text, choice, revision)
                 if client_message_id is not None else await self._turn(conn, conversation_id, text)
             )
             if turn.text is not None:
@@ -312,14 +313,19 @@ class Conversations:
             return self._summary(language, "done", day, slot)
         return OUTCOME_COPY[language][f"done_{kind}"]
 
-    async def _browser_turn(self, conn, conversation_id: UUID, message_id: UUID, text: str) -> Turn:
+    async def _browser_turn(
+        self, conn, conversation_id: UUID, message_id: UUID, text: str,
+        choice: str | None, revision: int | None,
+    ) -> Turn:
         row = await (await conn.execute(
             "SELECT tenant_id FROM conversations WHERE id = %s FOR UPDATE", (conversation_id,)
         )).fetchone()
         if row is None:
             raise ConversationError(404)
         tenant, = row
-        digest = self._hash(b"web-turn:" + conversation_id.bytes + text.encode())
+        payload = text if choice is None else json.dumps([text, choice, revision])
+        namespace = b"web-turn:" if choice is None else b"web-menu-turn:"
+        digest = self._hash(namespace + conversation_id.bytes + payload.encode())
         duplicate = await (await conn.execute(
             """
             SELECT request_digest, action_id, silent, sealed_pin_check FROM customer_chat_turns
@@ -337,7 +343,7 @@ class Conversations:
                 pin_check = PinCheck(tenant, revision, pin)
             return Turn(action_id=action_id, silence=silent, pin_check=pin_check)
 
-        turn = await self._turn(conn, conversation_id, text)
+        turn = await self._turn(conn, conversation_id, text, choice=choice, expected_revision=revision)
         pin_check = None
         if turn.pin_check is not None:
             pin_check = self.cipher.encrypt(json.dumps([turn.pin_check.revision, turn.pin_check.pincode]).encode())
@@ -347,7 +353,10 @@ class Conversations:
         )
         return turn
 
-    async def _turn(self, conn, conversation_id: UUID, raw: str) -> Turn:
+    async def _turn(
+        self, conn, conversation_id: UUID, raw: str, *,
+        choice: str | None = None, expected_revision: int | None = None,
+    ) -> Turn:
         row = await (await conn.execute(
             """
             SELECT c.tenant_id, c.shipment_id, c.incident_id, c.contact_digest, c.language,
@@ -386,6 +395,17 @@ class Conversations:
         if handoff:
             await self._record(conn, conversation_id, "customer", stored_text)
             return Turn(silence=True)
+        if choice == "confirm":
+            if not awaiting or existing is not None or revision != expected_revision:
+                raise ConversationError(409)
+            raw = text = verb = "confirm"
+            confirms = True
+        elif choice == "desk":
+            if existing is not None:
+                raise ConversationError(409)
+            await self._record(conn, conversation_id, "customer", "Talk to the delivery desk")
+            await self._policy_event(conn, conversation_id, "customer_requested_desk")
+            return await self._handoff(conn, conversation_id, language)
 
         policy = self.policy_for(self.stored_brand(brand, sealed))
         detected, explicit_switch = reply_language(text, language)
@@ -520,7 +540,7 @@ class Conversations:
             return Turn(text=reply)
 
         model_confirmed = False
-        if awaiting and kind == "reattempt" and self.interpreter is not None and (
+        if choice is None and awaiting and kind == "reattempt" and self.interpreter is not None and (
             self.interpreter.prefer_model or not confirms
         ):
             if valid_slot(day, slot, now):

@@ -3,7 +3,9 @@
 import asyncio
 import hashlib
 import secrets
+from datetime import timedelta
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from fastapi import FastAPI, Request, Response
@@ -13,6 +15,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
 from dellivery.conversations import ConversationError, Conversations
+from dellivery.scheduling import IST, SLOT_CLOSE, valid_slot
 
 
 def _digest(token: str) -> bytes:
@@ -22,6 +25,8 @@ def _digest(token: str) -> bytes:
 class ChatMessage(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     client_message_id: UUID
+    choice: Literal["confirm", "desk"] | None = None
+    revision: int | None = None
 
 
 class CustomerChat:
@@ -64,6 +69,14 @@ class CustomerChat:
             case, language, owner, opted_out, handoff = await self._resolve(conn, token)
             await cur.execute(
                 """
+                SELECT c.proposal_revision, c.awaiting_confirmation,
+                       c.action_id IS NOT NULL AS submitted
+                FROM conversations c WHERE c.id = %s
+                """, (case,),
+            )
+            proposal = await cur.fetchone()
+            await cur.execute(
+                """
                 SELECT role AS event, created_at AS time, id::text AS sequence, sealed_text
                 FROM conversation_messages WHERE conversation_id = %s ORDER BY id
                 """,
@@ -72,15 +85,29 @@ class CustomerChat:
             messages = await cur.fetchall()
         for message in messages:
             message["text"] = self.conversations.cipher.decrypt(message.pop("sealed_text")).decode()
+        menu = None
+        if not (owner or opted_out or handoff or proposal.pop("submitted")):
+            now = self.conversations.clock()
+            today = now.astimezone(IST).date()
+            days = [today + timedelta(days=offset) for offset in range(4)]
+            options = [
+                {"day": day.isoformat(), "slots": [slot for slot in SLOT_CLOSE if valid_slot(day, slot, now)]}
+                for day in days
+            ]
+            menu = {**proposal, "days": [option for option in options if option["slots"]]}
         return {
             "messages": messages, "can_reply": not opted_out, "language": language,
             "operator": owner, "handoff": handoff,
+            "menu": menu,
         }
 
     async def send(self, token: str, message: ChatMessage) -> None:
         async with self.connection() as conn:
             case, _, _, _, _ = await self._resolve(conn, token)
-        await self.conversations.message(case, message.text, client_message_id=message.client_message_id)
+        await self.conversations.message(
+            case, message.text, client_message_id=message.client_message_id,
+            choice=message.choice, revision=message.revision,
+        )
 
     @staticmethod
     async def _resolve(conn, token: str):

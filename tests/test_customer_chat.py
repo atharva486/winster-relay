@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 from uuid import uuid4
 
 import httpx
@@ -8,7 +9,7 @@ from dellivery.api import create_app
 from dellivery.customer_chat import CustomerChat
 from dellivery.desk_api import DeskAccess
 from dellivery.tms import TmsUnavailable
-from test_desk import KEY, build
+from test_desk import KEY, NOW, build
 
 
 def test_private_link_reissue_and_browser_retry_are_safe(database):
@@ -112,5 +113,50 @@ def test_customer_inbox_receives_operator_reply_without_bot_competition(database
                     ("customer", "I need help"), ("operator", "I can review this delivery."),
                 ]
                 assert gateway.writes == []
+
+    asyncio.run(run())
+
+
+def test_chat_menu_confirms_only_current_revision_and_can_route_to_desk(database):
+    from unittest.mock import AsyncMock
+
+    async def run():
+        async with database() as connect:
+            gateway, service, desk = build(connect, clock=lambda: NOW + timedelta(hours=6))
+            service.interpreter = AsyncMock()
+            service.interpreter.prefer_model = True
+            chat = CustomerChat(service)
+            case, _ = await service.start("fixture-awb", KEY)
+            desk_case, _ = await service.start("desk-awb", KEY)
+            auth = {"Authorization": f"Bearer {await chat.issue(desk.tenant_id, case)}"}
+            desk_auth = {"Authorization": f"Bearer {await chat.issue(desk.tenant_id, desk_case)}"}
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(service, chat=chat)), base_url="https://test"
+            ) as client:
+                async def send(headers, text, **fields):
+                    return await client.post("/api/chat/messages", headers=headers, json={
+                        "text": text, "client_message_id": str(uuid4()), **fields,
+                    })
+
+                async def state(headers):
+                    return (await client.get("/api/chat/state", headers=headers)).json()
+
+                assert (await state(auth))["menu"]["days"][0] == {
+                    "day": "2026-12-21", "slots": ["afternoon", "evening"],
+                }
+                assert (await send(auth, "2026-12-22 morning")).status_code == 204
+                revision = (await state(auth))["menu"]["proposal_revision"]
+                assert (await send(auth, "2026-12-22 evening")).status_code == 204
+                assert (await send(auth, "Confirm", choice="confirm", revision=revision)).status_code == 409
+                assert not gateway.writes
+                latest = (await state(auth))["menu"]["proposal_revision"]
+                assert (await send(auth, "Confirm", choice="confirm", revision=latest)).status_code == 204
+                assert gateway.writes == [
+                    ("reattempt", {"awb": "fixture-awb", "date": "2026-12-22", "slot": "evening"}),
+                ]
+                assert (await send(desk_auth, "Talk to the delivery desk", choice="desk")).status_code == 204
+                assert (await state(desk_auth))["handoff"]
+                assert (await state(desk_auth))["menu"] is None
+                service.interpreter.confirms.assert_not_awaited()
 
     asyncio.run(run())
