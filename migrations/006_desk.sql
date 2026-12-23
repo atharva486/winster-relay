@@ -34,7 +34,7 @@ CREATE TABLE desk_sessions (
 
 -- Desk request tracking for confirmed-booking changes (Section 4)
 CREATE TABLE desk_requests (
-    id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL,
     incident_id uuid NOT NULL,
     shipment_id uuid NOT NULL,
