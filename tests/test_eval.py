@@ -540,7 +540,7 @@ def test_screenshot_hinglish_replay_keeps_the_date_through_clock_corrections(dat
                 assert await ask(".") == []
                 assert "subah" in (await ask("parso kar sakte hain"))[0].lower()
                 first = (await ask("3 baje shaam ke?"))[0]
-                assert "23-12-2026" in first and "dopahar" in first and "Exact time" in first
+                assert "23-12-2026" in first and "dopahar" in first and "kabhi bhi aa sakta hai" in first
 
                 for text in ("nhi 9am ki kijiye", "parso 9am", "9am", "23 ko"):
                     reply = (await ask(text))[0]
