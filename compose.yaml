@@ -27,6 +27,8 @@ services:
       ENABLE_EVAL_HOOKS: ${ENABLE_EVAL_HOOKS:-false}
       WINSTER_SANDBOX_API_KEY: ${WINSTER_SANDBOX_API_KEY:-}
       WINSTER_NDR_SINCE: ${WINSTER_NDR_SINCE:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      WINSTER_OPENAI_MODEL: ${WINSTER_OPENAI_MODEL:-gpt-4.1-mini}
       WINSTER_BRAND_POLICIES: ${WINSTER_BRAND_POLICIES:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/', timeout=3)"]

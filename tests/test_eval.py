@@ -811,3 +811,45 @@ def test_operational_poll_opens_only_current_incidents_after_a_complete_scan(dat
             assert gateway.writes == []
 
     asyncio.run(run())
+
+
+def test_booking_interpreter_cannot_bypass_a_pending_delivery_proposal(database):
+    from dellivery.interpretation import BookingInterpreter
+
+    async def run():
+        async with database() as connect:
+            gateway = FixtureGateway(connect)
+            calls = []
+
+            def model(request):
+                calls.append(json.loads(request.content)["input"])
+                return httpx.Response(200, json={"status": "completed", "output": [{
+                    "type": "message", "content": [{"type": "output_text", "text": '{"decision":"confirm"}'}],
+                }]})
+
+            async with httpx.AsyncClient(
+                base_url="https://model.invalid", transport=httpx.MockTransport(model),
+            ) as model_client:
+                service = Conversations(
+                    connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW,
+                    interpreter=BookingInterpreter(model_client, "fixture-model"),
+                )
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test",
+                ) as client:
+                    case = await open_case(client)
+                    assert (await send(client, case, "that would be great thanks")).status_code == 200
+                    assert not calls and not gateway.writes
+                    await send(client, case, "tomorrow afternoon")
+                    await send(client, case, "yes, only if you arrive after 6pm")
+                    assert not calls and not gateway.writes
+                    await send(client, case, "tomorrow afternoon")
+                    receipt = await send(client, case, "that would be great thanks")
+                    assert "is scheduled" in receipt.json()["messages"][0]["text"]
+                    await send(client, case, "that would be great thanks")
+                    assert calls == ["that would be great thanks"]
+                    assert list(gateway.bookings.values()) == [
+                        ("reattempt", {"awb": "en-first", "date": "2026-12-22", "slot": "afternoon"}),
+                    ]
+
+    asyncio.run(run())

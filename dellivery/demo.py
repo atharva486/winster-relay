@@ -25,6 +25,7 @@ from dellivery.customer_chat import CustomerChat
 from dellivery.desk import Desk
 from dellivery.desk_api import DeskAccess
 from dellivery.intake import IntakeError, NdrEvent
+from dellivery.interpretation import BookingInterpreter
 from dellivery.quota import PostgresQuota
 from dellivery.sandbox import SANDBOX_URL, SandboxGateway
 from dellivery.tms import Page, TmsError, TmsRejected, TmsTransport
@@ -179,9 +180,17 @@ def build_demo():
             sandbox_client, hmac.digest(secret, b"sandbox-quota", "sha256"),
             PostgresQuota(connection).acquire, replay_window_seconds=30,
         )
+    model_key = os.environ.get("OPENAI_API_KEY")
+    model_client = httpx.AsyncClient(
+        base_url="https://api.openai.com", headers={"Authorization": f"Bearer {model_key}"}, trust_env=False,
+    ) if model_key else None
+    interpreter = BookingInterpreter(
+        model_client, os.environ.get("WINSTER_OPENAI_MODEL", "gpt-4.1-mini"),
+    ) if model_client else None
     service = Conversations(
         connection, cipher, hmac.digest(secret, b"demo-identity", "sha256"), gateway,
         brands=parse_brand_policies(os.getenv("WINSTER_BRAND_POLICIES")),
+        interpreter=interpreter,
     )
     operator_tenant = service.tenant_for_key(operational_key or DEMO_KEY)
     desk = Desk(service, operator_tenant)
@@ -216,7 +225,7 @@ def build_demo():
 
     @asynccontextmanager
     async def lifespan(_app):
-        async with pool, (sandbox_client if sandbox_client else nullcontext()):
+        async with pool, (sandbox_client or nullcontext()), (model_client or nullcontext()):
             await pool.wait(timeout=15)
             await migrate(connection)
             async with connection() as conn:

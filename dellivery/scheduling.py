@@ -55,7 +55,9 @@ def is_confirmation(text: str, *, booking: bool = False) -> bool:
     words = command(text)
     # A trailing thumbs-up can decorate an affirmative. An emoji alone is ambiguous.
     words = words.removesuffix(" 👍").rstrip()
-    if words in YES or words in CHAT_YES or words in {"ji ha", "ji haan", "jee haan"}:
+    if words in YES or words in CHAT_YES or words in {
+        "ji ha", "ji haan", "jee haan", "ji thik hai", "ji theek hai",
+    }:
         return True
     booking_words = r"|book it|book kar (?:dijiye|do)" if booking else ""
     return re.fullmatch(

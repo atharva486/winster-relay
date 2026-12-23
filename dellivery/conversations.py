@@ -18,6 +18,7 @@ from dellivery.actions import (
 )
 from dellivery.brands import DEFAULT, BrandPolicy
 from dellivery.intake import NdrEvent, NdrIntake
+from dellivery.interpretation import BookingInterpreter
 from dellivery.language import reply_language
 from dellivery.outcomes import (
     WITHDRAWALS, AddressDraft, contains_payment_credentials, parse_address, requested_outcomes,
@@ -69,7 +70,7 @@ class Conversations:
     def __init__(
         self, connection, cipher: Fernet, secret: bytes, gateway: Gateway,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-        *, brands: dict[str, BrandPolicy] | None = None,
+        *, brands: dict[str, BrandPolicy] | None = None, interpreter: BookingInterpreter | None = None,
     ) -> None:
         self.connection = connection
         self.cipher = cipher
@@ -77,6 +78,7 @@ class Conversations:
         self.gateway = gateway
         self.clock = clock
         self.brands = brands or {}
+        self.interpreter = interpreter
         self.intake = NdrIntake(connection, cipher, secret)
         self.actions = ActionStore(connection, cipher, on_acknowledged=self._persist_receipt)
 
@@ -517,7 +519,12 @@ class Conversations:
                 reply += " " + REPLIES[language]["window_only"]
             return Turn(text=reply)
 
+        if awaiting and kind == "reattempt" and not confirms and self.interpreter is not None:
+            if valid_slot(day, slot, now):
+                confirms = await self.interpreter.confirms(text)
+
         if confirms and awaiting:
+            now = self.clock()
             if kind == "reattempt" and not valid_slot(day, slot, now):
                 await self._proposal(conn, conversation_id, None, None, False, clarification_count)
                 return Turn(text=REPLIES[language]["invalid"])
