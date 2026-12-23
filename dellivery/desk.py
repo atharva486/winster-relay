@@ -309,3 +309,10 @@ def _decode_cursor(cursor: str | None) -> tuple:
         return closed, timestamp, UUID(case_id)
     except (AttributeError, TypeError, ValueError, OverflowError):
         raise ConversationError(422) from None
+
+
+def _desk_request_summary(row: dict) -> dict | None:
+    """Extract desk request info if this conversation has an open request."""
+    # Check if there's a desk request for this tenant and incident
+    # This is a placeholder - actual query will be done separately
+    return None
