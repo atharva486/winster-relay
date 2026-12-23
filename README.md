@@ -142,8 +142,9 @@ The Dockerfile serves port 8765. Live operator cookies require HTTPS. The browse
 
 ### Optional model-assisted confirmations
 
-Set `OPENAI_API_KEY` in the service environment to enable the OpenAI Responses
-API, and set `WINSTER_OPENAI_MODEL` to override the default `gpt-4.1-mini`.
+Set `GEMINI_API_KEY` or `gemini_api_key` in the service environment to use Gemini.
+`WINSTER_GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. If no Gemini key is
+configured, `OPENAI_API_KEY` enables OpenAI and `WINSTER_OPENAI_MODEL` overrides its model.
 The model is used for short booking replies the local rules do not already
 recognize, only while a valid reattempt proposal awaits consent. The request
 contains approved conversational words and a fixed classification prompt.
@@ -152,4 +153,4 @@ Shipment details, chat history, addresses and credentials stay local.
 The model returns a confirmation or unclear decision. Scheduling, consent
 priority, eligibility, external writes and reply text still use the existing
 rules. A missing key, timeout, or invalid response leaves the local handling
-in place. API usage is subject to the configured OpenAI project's billing.
+in place. API usage is subject to the selected provider project's quota and billing.

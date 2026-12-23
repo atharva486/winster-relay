@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+from urllib.parse import quote
 
 import httpx
 
@@ -59,25 +60,58 @@ class BookingInterpreter:
             return False
         try:
             async with asyncio.timeout(2.5):
-                response = await self.client.post(
-                    "/v1/responses",
-                    json={
-                        "model": self.model, "instructions": INSTRUCTIONS, "input": safe_text,
-                        "text": {"format": FORMAT}, "max_output_tokens": 32, "store": False,
-                    },
-                )
-                response.raise_for_status()
-                result = response.json()
-                if result["status"] != "completed":
-                    return False
-                chunks = [
-                    entry["text"] for item in result["output"] if item["type"] == "message"
-                    for entry in item["content"] if entry["type"] == "output_text"
-                ]
-                return len(chunks) == 1 and json.loads(chunks[0]) == {"decision": "confirm"}
+                output = await self._classify(safe_text)
+                return output is not None and json.loads(output) == {"decision": "confirm"}
         except httpx.HTTPStatusError as exc:
             LOG.warning("Booking interpreter provider returned HTTP %s", exc.response.status_code)
             return False
         except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError) as exc:
             LOG.warning("Booking interpreter unavailable (%s)", type(exc).__name__)
             return False
+
+    async def _classify(self, safe_text: str) -> str | None:
+        response = await self.client.post(
+            "/v1/responses",
+            json={
+                "model": self.model, "instructions": INSTRUCTIONS, "input": safe_text,
+                "text": {"format": FORMAT}, "max_output_tokens": 32, "store": False,
+            },
+        )
+        response.raise_for_status()
+        result = response.json()
+        if result["status"] != "completed":
+            return None
+        chunks = [
+            entry["text"] for item in result["output"] if item["type"] == "message"
+            for entry in item["content"] if entry["type"] == "output_text"
+        ]
+        return chunks[0] if len(chunks) == 1 else None
+
+
+class GeminiBookingInterpreter(BookingInterpreter):
+    async def _classify(self, safe_text: str) -> str | None:
+        response = await self.client.post(
+            f"/v1beta/models/{quote(self.model, safe='')}:generateContent",
+            json={
+                "systemInstruction": {"parts": [{"text": INSTRUCTIONS}]},
+                "contents": [{"role": "user", "parts": [{"text": safe_text}]}],
+                "generationConfig": {
+                    "responseMimeType": "application/json", "responseJsonSchema": FORMAT["schema"],
+                    "maxOutputTokens": 128,
+                },
+            },
+        )
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict):
+            return None
+        candidates = result.get("candidates")
+        if not isinstance(candidates, list) or len(candidates) != 1:
+            return None
+        candidate = candidates[0]
+        if not isinstance(candidate, dict) or candidate.get("finishReason") != "STOP":
+            return None
+        parts = candidate["content"]["parts"]
+        if not isinstance(parts, list) or not all(isinstance(part, dict) for part in parts):
+            return None
+        return "".join(part["text"] for part in parts if "text" in part and not part.get("thought"))

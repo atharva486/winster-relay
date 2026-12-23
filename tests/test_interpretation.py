@@ -48,3 +48,44 @@ def test_interpreter_accepts_only_verified_confirmation_output(status, decision,
             assert await BookingInterpreter(client, "fixture").confirms("that would be great thanks") is accepted
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("finish_reason", "decision", "accepted"), [
+    ("STOP", "confirm", True), ("STOP", "unclear", False), ("MAX_TOKENS", "confirm", False),
+])
+def test_gemini_uses_structured_output_and_requires_a_complete_answer(finish_reason, decision, accepted):
+    from dellivery.interpretation import GeminiBookingInterpreter
+
+    async def run():
+        def provider(request):
+            payload = json.loads(request.content)
+            assert request.url.path == "/v1beta/models/gemini-3.5-flash-lite:generateContent"
+            assert payload["contents"] == [{"role": "user", "parts": [{"text": "please proceed"}]}]
+            assert payload["generationConfig"]["responseMimeType"] == "application/json"
+            assert payload["generationConfig"]["responseJsonSchema"]["required"] == ["decision"]
+            return httpx.Response(200, json={"candidates": [{
+                "finishReason": finish_reason,
+                "content": {"parts": [
+                    {"text": "private model thought", "thought": True},
+                    {"text": json.dumps({"decision": decision})},
+                ]},
+            }]})
+
+        async with httpx.AsyncClient(base_url="https://model.invalid", transport=httpx.MockTransport(provider)) as client:
+            assert await GeminiBookingInterpreter(client, "gemini-3.5-flash-lite").confirms("please proceed") is accepted
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("payload", [[], {"candidates": [None]}, {
+    "candidates": [{"finishReason": "STOP", "content": {"parts": [None]}}],
+}])
+def test_gemini_malformed_success_falls_back(payload):
+    from dellivery.interpretation import GeminiBookingInterpreter
+
+    async def run():
+        mock = httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+        async with httpx.AsyncClient(base_url="https://model.invalid", transport=mock) as client:
+            assert not await GeminiBookingInterpreter(client, "fixture").confirms("please proceed")
+
+    asyncio.run(run())

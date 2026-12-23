@@ -25,7 +25,7 @@ from dellivery.customer_chat import CustomerChat
 from dellivery.desk import Desk
 from dellivery.desk_api import DeskAccess
 from dellivery.intake import IntakeError, NdrEvent
-from dellivery.interpretation import BookingInterpreter
+from dellivery.interpretation import BookingInterpreter, GeminiBookingInterpreter
 from dellivery.quota import PostgresQuota
 from dellivery.sandbox import SANDBOX_URL, SandboxGateway
 from dellivery.tms import Page, TmsError, TmsRejected, TmsTransport
@@ -180,13 +180,22 @@ def build_demo():
             sandbox_client, hmac.digest(secret, b"sandbox-quota", "sha256"),
             PostgresQuota(connection).acquire, replay_window_seconds=30,
         )
-    model_key = os.environ.get("OPENAI_API_KEY")
-    model_client = httpx.AsyncClient(
-        base_url="https://api.openai.com", headers={"Authorization": f"Bearer {model_key}"}, trust_env=False,
-    ) if model_key else None
-    interpreter = BookingInterpreter(
-        model_client, os.environ.get("WINSTER_OPENAI_MODEL", "gpt-4.1-mini"),
-    ) if model_client else None
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip() or os.environ.get("gemini_api_key", "").strip()
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    model_client = interpreter = None
+    if gemini_key:
+        model_client = httpx.AsyncClient(
+            base_url="https://generativelanguage.googleapis.com",
+            headers={"x-goog-api-key": gemini_key}, trust_env=False,
+        )
+        interpreter = GeminiBookingInterpreter(
+            model_client, os.environ.get("WINSTER_GEMINI_MODEL", "gemini-3.5-flash-lite"),
+        )
+    elif openai_key:
+        model_client = httpx.AsyncClient(
+            base_url="https://api.openai.com", headers={"Authorization": f"Bearer {openai_key}"}, trust_env=False,
+        )
+        interpreter = BookingInterpreter(model_client, os.environ.get("WINSTER_OPENAI_MODEL", "gpt-4.1-mini"))
     service = Conversations(
         connection, cipher, hmac.digest(secret, b"demo-identity", "sha256"), gateway,
         brands=parse_brand_policies(os.getenv("WINSTER_BRAND_POLICIES")),
