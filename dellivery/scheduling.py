@@ -146,7 +146,8 @@ DOTTED_DATE = re.compile(r"(?<![\w.])([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4}|[0-9]
 ISO_DATE = re.compile(r"(?<![\w-])([0-9]{4})-([0-9]{2})-([0-9]{2})(?![\w-])")
 DATE_NUMBER = re.compile(
     rf"(?<![\w-])(?:on\s+(?:the\s+)?([0-9]{{1,2}}){ORDINAL}?"
-    rf"|([0-9]{{1,2}})\s*(?:{ORDINAL}|ko|tareekh|tarikh|tarik|को|तारीख|ஆம் தேதி))"
+    rf"|([0-9]{{1,2}})\s*(?:{ORDINAL}|ko|tareekh|tarikh|tarik|को|तारीख|ஆம் தேதி)"
+    r"|([0-9]{1,2})(?=\s+(?:subah|dopahar|dupehar|shaam|sham)\s+ko\b))"
     r"(?![\w:])(?!\s*(?:a\.?m\.?|p\.?m\.?|baje)(?!\w))"
 )
 WEEKDAY_NAMES = (
@@ -223,7 +224,7 @@ def _requested_day(text: str, today: date) -> tuple[date | None, bool, str]:
     collect(list(TEXT_DATE.finditer(text)), lambda match: match_date(
         match["first_day"] or match["last_day"], MONTHS[match["first_month"] or match["last_month"]], match["year"],
     ))
-    collect(list(DATE_NUMBER.finditer(text)), lambda match: match_date(match[1] or match[2]))
+    collect(list(DATE_NUMBER.finditer(text)), lambda match: match_date(match[1] or match[2] or match[3]))
     collect(list(WEEKDAY.finditer(text)), lambda match: next(
         (candidate for candidate in window if match[1] != "next" and candidate.weekday() == WEEKDAYS[match[2]]), None
     ))

@@ -118,7 +118,7 @@ OUTCOME_COPY = {
     },
     "hinglish": {
         "address_line": "Ghar ya flat number aur road ya locality bataiye.",
-        "landmark": "Courier ko kaunsa landmark batayein?",
+        "landmark": "Courier ko paas ki koi pehchaan bataiye, jaise mall, school ya mandir ka naam.",
         "pin": "Sahi address ka chhe digit ka pincode bhejiye.",
         "pin_rejected": "Is pincode par delivery available nahi hai. Sahi pincode bhejiye.",
         "confirm_address_update": "Address confirm karein: {line1}, {landmark} ke paas, PIN {pincode}.",
