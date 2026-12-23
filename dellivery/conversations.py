@@ -882,7 +882,7 @@ class Conversations:
         # Fetch conversation state to get the original slot details
         row = await (await conn.execute(
             """
-            SELECT c.proposal_date, c.proposal_slot, c.shipment_id, i.incident_id,
+            SELECT c.proposal_date, c.proposal_slot, c.shipment_id, i.id,
                    c.tenant_id, a.status AS action_status, a.kind
             FROM conversations c
             JOIN ndr_shipments s ON s.id = c.shipment_id

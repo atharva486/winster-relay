@@ -2,7 +2,7 @@
 -- Section 4: Confirmed-booking change policy
 
 CREATE TABLE desk_requests (
-    id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL,
     incident_id uuid NOT NULL,
     shipment_id uuid NOT NULL,
@@ -59,3 +59,31 @@ CREATE TRIGGER update_desk_requests_updated_at_trigger
 BEFORE UPDATE ON desk_requests
 FOR EACH ROW
 EXECUTE FUNCTION update_desk_requests_updated_at();
+
+-- Updated desk_cases view including desk request information
+CREATE VIEW desk_cases AS
+SELECT c.id, c.tenant_id, c.shipment_id, c.incident_id, c.language, c.owner_name,
+       i.brand, i.reason_code, i.attempt_no, i.attempted_at, i.ingested_at, i.historical, c.is_evaluation,
+       a.kind AS action_kind, a.status AS action_status,
+       dr.id AS desk_request_id, dr.original_slot, dr.original_date,
+       dr.requested_slot, dr.requested_date, dr.priority, dr.status AS request_status,
+       dr.outcome,
+       CASE
+           WHEN p.opted_out THEN 'suppressed'
+           WHEN s.active_incident_id IS DISTINCT FROM c.incident_id THEN 'superseded'
+           WHEN a.status = 'acknowledged' AND dr.status IS NULL THEN 'resolved'
+           WHEN a.status = 'acknowledged' AND dr.status = 'pending' THEN 'resolved_with_desk_request'
+           WHEN a.status = 'acknowledged' AND dr.status IN ('approved', 'rejected') THEN
+               CASE WHEN dr.outcome IS NOT NULL THEN 'resolved' ELSE 'resolved_with_outcome' END
+           WHEN a.status IN ('queued', 'dispatching', 'reconcile') THEN 'write_pending'
+           WHEN c.owner_name IS NOT NULL THEN 'human'
+           WHEN c.handoff THEN 'handoff'
+           WHEN c.awaiting_confirmation THEN 'awaiting_confirmation'
+           ELSE 'open'
+       END AS status
+FROM conversations c
+JOIN ndr_incidents i ON i.id = c.incident_id
+JOIN ndr_shipments s ON s.id = c.shipment_id
+LEFT JOIN contact_preferences p ON p.tenant_id = c.tenant_id AND p.contact_digest = c.contact_digest
+LEFT JOIN tms_actions a ON a.id = c.action_id
+LEFT JOIN desk_requests dr ON dr.tenant_id = c.tenant_id AND dr.incident_id = c.incident_id;
