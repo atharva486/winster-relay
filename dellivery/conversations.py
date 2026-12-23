@@ -520,11 +520,15 @@ class Conversations:
             return Turn(text=reply)
 
         model_confirmed = False
-        if awaiting and kind == "reattempt" and not confirms and self.interpreter is not None:
+        if awaiting and kind == "reattempt" and self.interpreter is not None and (
+            self.interpreter.prefer_model or not confirms
+        ):
             if valid_slot(day, slot, now):
-                model_confirmed = await self.interpreter.confirms(text)
+                decision = await self.interpreter.confirms(text)
+                if decision is not None:
+                    model_confirmed = confirms = decision
 
-        if (confirms or model_confirmed) and awaiting:
+        if confirms and awaiting:
             now = self.clock()
             if kind == "reattempt" and not valid_slot(day, slot, now):
                 await self._proposal(conn, conversation_id, None, None, False, clarification_count)

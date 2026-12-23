@@ -898,7 +898,10 @@ def test_reported_hinglish_booking_uses_the_window_and_survives_model_unavailabi
                         receipt = await send(client, case, "yes sure")
                     assert "schedule ho gayi" in receipt.json()["messages"][0]["text"]
                     await send(client, case, "yes sure")
-                    assert calls == ["for sure then book the window"]
+                    expected = ["for sure..then boo the window the"]
+                    if not gemini_available:
+                        expected.append("yes sure")
+                    assert calls == expected
                     assert list(gateway.bookings.values()) == [
                         ("reattempt", {"awb": "hinglish-first", "date": "2026-12-23", "slot": "morning"}),
                     ]
@@ -908,5 +911,61 @@ def test_reported_hinglish_booking_uses_the_window_and_survives_model_unavailabi
                     "SELECT count(*) FROM desk_events WHERE event = 'model_booking_requested'",
                 )).fetchone()
                 assert count == int(gemini_available)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("model_result", ["confirm", "timeout", "unclear"])
+def test_reported_ji_haa_confirms_through_gemini_or_its_local_outage_fallback(database, model_result):
+    from dellivery.interpretation import GeminiBookingInterpreter
+
+    async def run():
+        async with database() as connect:
+            class RefusalGateway(FixtureGateway):
+                async def find_ndr(self, awb, api_key):
+                    event = await super().find_ndr(awb, api_key)
+                    context = json.loads(event.context)
+                    context["reason_code"] = "CUSTOMER_REFUSED"
+                    return replace(event, context=json.dumps(context).encode())
+
+            gateway = RefusalGateway(connect)
+            calls = []
+
+            def model(request):
+                calls.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+                if model_result == "timeout":
+                    raise httpx.ReadTimeout("fixture provider timeout", request=request)
+                part = {"functionCall": {"name": "confirm_delivery_window"}} if model_result == "confirm" else {
+                    "text": "unclear",
+                }
+                return httpx.Response(200, json={"candidates": [{
+                    "finishReason": "STOP", "content": {"parts": [part]},
+                }]})
+
+            async with httpx.AsyncClient(
+                base_url="https://model.invalid", transport=httpx.MockTransport(model),
+            ) as model_client:
+                service = Conversations(
+                    connect, Fernet(Fernet.generate_key()), b"fixture-secret", gateway, lambda: NOW,
+                    interpreter=GeminiBookingInterpreter(model_client, "fixture-model"),
+                )
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=create_app(service, enable_eval=True)), base_url="http://test",
+                ) as client:
+                    case = await open_case(client, awb="hi-first")
+                    await send(client, case, "kal kardena..")
+                    proposed = await send(client, case, "sham")
+                    assert "22-12-2026 ko shaam" in proposed.json()["messages"][0]["text"]
+                    assert not calls and not gateway.writes
+                    result = await send(client, case, "ji haa")
+                    assert calls == ["ji haa"]
+                    if model_result == "unclear":
+                        assert "confirm karein" in result.json()["messages"][0]["text"]
+                        assert not gateway.writes
+                    else:
+                        assert "schedule ho gayi" in result.json()["messages"][0]["text"]
+                        assert list(gateway.bookings.values()) == [
+                            ("reattempt", {"awb": "hi-first", "date": "2026-12-22", "slot": "evening"}),
+                        ]
 
     asyncio.run(run())

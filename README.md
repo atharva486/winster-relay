@@ -145,14 +145,15 @@ The Dockerfile serves port 8765. Live operator cookies require HTTPS. The browse
 Set `GEMINI_API_KEY` or `gemini_api_key` in the service environment to use Gemini.
 `WINSTER_GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. If no Gemini key is
 configured, `OPENAI_API_KEY` enables OpenAI and `WINSTER_OPENAI_MODEL` overrides its model.
-The model is used for short booking replies the local rules do not already
-recognize, only while a valid reattempt proposal awaits consent. The request
-contains approved conversational words and a fixed classification prompt.
+Gemini interprets short booking replies while a valid reattempt proposal
+awaits consent, including replies supported by the local fallback. The request
+contains approved conversational words and one prompt with multilingual examples.
 Shipment details, chat history, addresses and credentials stay local.
 
 Gemini can request the argument-free `confirm_delivery_window` tool. Winster
 Relay validates that request against the current proposal and uses its existing
 idempotent TMS write path. The timeline records a model-assisted booking request.
-OpenAI returns a classification through structured output. A missing key, timeout,
-or invalid response leaves the local handling in place. API usage is subject to
+OpenAI returns a classification through structured output. A missing key,
+unavailable provider, or reply outside the privacy filter leaves local handling
+in place. A model decision of unclear asks the customer to clarify. API usage is subject to
 the selected provider project's quota and billing.
