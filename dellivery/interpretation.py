@@ -2,9 +2,12 @@
 
 import asyncio
 import json
+import logging
 import re
 
 import httpx
+
+LOG = logging.getLogger(__name__)
 
 # Skip unknown text entirely. Never strip a condition or a personal detail then infer consent.
 BOOKING_WORDS = frozenset("""
@@ -72,5 +75,9 @@ class BookingInterpreter:
                     for entry in item["content"] if entry["type"] == "output_text"
                 ]
                 return len(chunks) == 1 and json.loads(chunks[0]) == {"decision": "confirm"}
-        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
+        except httpx.HTTPStatusError as exc:
+            LOG.warning("Booking interpreter provider returned HTTP %s", exc.response.status_code)
+            return False
+        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+            LOG.warning("Booking interpreter unavailable (%s)", type(exc).__name__)
             return False
