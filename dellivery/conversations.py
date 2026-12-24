@@ -387,6 +387,11 @@ class Conversations:
             await self._record(conn, conversation_id, "customer", stored_text)
             return Turn(silence=True)
 
+        # If customer requests the desk, create a desk request for acknowledged bookings
+        if text.strip().lower() == "talk to the delivery desk":
+            await self._create_desk_request_for_acknowledged(conn, conversation_id)
+            return await self._handoff(conn, conversation_id, language)
+
         policy = self.policy_for(self.stored_brand(brand, sealed))
         detected, explicit_switch = reply_language(text, language)
         if detected not in policy.languages:
@@ -834,6 +839,62 @@ class Conversations:
             SELECT id, 'cancelled_by_opt_out', claim_no FROM cancelled
             """,
             (tenant, contact),
+        )
+
+    async def _create_desk_request_for_acknowledged(
+        self, conn, conversation_id: UUID,
+    ) -> None:
+        """Create a desk request when a customer requests a change to an acknowledged booking.
+
+        Stores the original TMS-acknowledged slot and marks the request as pending,
+        allowing the desk to review and decide on a replacement without auto-amending.
+        The original acknowledged slot stays visible per the confirmed-booking change policy.
+        """
+        # Fetch conversation state to get the original slot details
+        row = await (await conn.execute(
+            """
+            SELECT c.proposal_date, c.proposal_slot, c.shipment_id, i.incident_id,
+                   c.tenant_id, a.status AS action_status, a.kind
+            FROM conversations c
+            JOIN ndr_shipments s ON s.id = c.shipment_id
+            JOIN ndr_incidents i ON i.id = c.incident_id
+            LEFT JOIN tms_actions a ON a.id = c.action_id
+            WHERE c.id = %s
+            """,
+            (conversation_id,),
+        )).fetchone()
+        if row is None:
+            return
+        proposal_date, proposal_slot, shipment_id, incident_id, tenant_id, action_status, action_kind = row
+
+        # Only create a desk request for acknowledged bookings
+        if action_status != "acknowledged":
+            return
+
+        # Check if a desk request already exists for this tenant and incident
+        existing = await (await conn.execute(
+            "SELECT id FROM desk_requests WHERE tenant_id = %s AND incident_id = %s",
+            (tenant_id, incident_id),
+        )).fetchone()
+        if existing is not None:
+            # Already have a desk request; don't create a duplicate
+            return
+
+        # Create a desk request storing the original acknowledged slot
+        await conn.execute(
+            """
+            INSERT INTO desk_requests (
+                id, tenant_id, incident_id, shipment_id,
+                original_slot, original_date,
+                requested_slot, requested_date,
+                request_timestamp, priority, status
+            ) VALUES (
+                gen_random_uuid(), %s, %s, %s,
+                %s, %s, NULL, NULL,
+                clock_timestamp(), 0, 'pending'
+            )
+            """,
+            (tenant_id, incident_id, shipment_id, proposal_slot, proposal_date),
         )
 
     @staticmethod

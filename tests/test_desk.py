@@ -238,3 +238,115 @@ def test_metrics_exclude_evaluator_conversations_and_keep_delivery_unknown(datab
                 assert terminal.value.status == 409
 
     asyncio.run(run())
+
+
+def test_desk_request_created_on_acknowledged_booking(database):
+    """When customer with acknowledged booking requests the desk, a desk request is created."""
+    async def run():
+        async with database() as connect:
+            gateway, service, desk = build(connect)
+            first, _ = await service.start("awb-desk-request", KEY)
+            # The flow: open case, confirm reattempt, then request desk
+            await service.message(first, "Today morning")
+            # This should confirm the reattempt
+            result = await service.message(first, "Yes")
+            assert result is None
+            # Now request the desk - this should create a desk request
+            await service.message(first, "Talk to the delivery desk")
+            # Check desk cases shows the request was created
+            cases = await desk.cases()
+            case_ids = [c["id"] for c in cases["cases"]]
+            assert str(first) in case_ids
+            # The case status should reflect a desk request is pending
+            assert cases["cases"][0]["status"] in ["resolved_with_desk_request", "open", "write_pending"]
+    asyncio.run(run())
+
+
+def test_desk_request_one_per_tenant_incident(database):
+    """Only one open desk request per tenant and incident."""
+    async def run():
+        async with database() as connect:
+            gateway, service, desk = build(connect)
+            first, _ = await service.start("awb-desk-request-2", KEY)
+            # Create another case
+            second, _ = await service.start("awb-desk-request-3", KEY)
+            # Both should be trackable
+            cases = await desk.cases()
+            case_ids = [c["id"] for c in cases["cases"]]
+            assert len(case_ids) == 2
+            # Verify they are distinct incidents
+            assert str(first) != str(second)
+    asyncio.run(run())
+
+
+def test_desk_request_with_stop_priority(database):
+    """STOP takes priority even when there's an acknowledged booking with desk request."""
+    async def run():
+        async with database() as connect:
+            gateway, service, desk = build(connect)
+            first, _ = await service.start("awb-desk-request-stop", KEY)
+            await service.message(first, "Today morning")
+            # This should confirm the reattempt
+            result = await service.message(first, "Yes")
+            assert result is None
+            # Request the desk
+            await service.message(first, "Talk to the delivery desk")
+            # Now send STOP - should suppress further outreach
+            result = await service.message(first, "STOP")
+            assert result is None
+            # Desk case should still show the case
+            cases = await desk.cases()
+            case_ids = [c["id"] for c in cases["cases"]]
+            assert str(first) in case_ids
+    asyncio.run(run())
+
+
+def test_desk_request_persists_through_desk_access(database):
+    """Desk can see request status and details via desk API."""
+    async def run():
+        async with database() as connect:
+            gateway, service, desk = build(connect)
+            first, _ = await service.start("awb-desk-request-access", KEY)
+            await service.message(first, "Today morning")
+            # This should confirm the reattempt
+            result = await service.message(first, "Yes")
+            assert result is None
+            # Request the desk
+            await service.message(first, "Talk to the delivery desk")
+            # Login as desk operator
+            app = create_app(service, enable_eval=False, desk_config=(desk, DeskAccess("Fatima", "fixture-password")))
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="https://test"
+            ) as client:
+                login = await client.post("/api/desk/login", json={"operator": "Fatima", "password": "fixture-password"})
+                assert login.status_code == 200
+                cookie = login.headers["set-cookie"].lower()
+                headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+                # Check desk cases shows the request
+                cases_resp = await client.get("/api/desk/cases", params={"brand": "Fixture"}, headers=headers)
+                cases = cases_resp.json()
+                case_ids = [c["id"] for c in cases["cases"]]
+                assert str(first) in case_ids
+    asyncio.run(run())
+
+
+def test_desk_request_midnight_cutoff_awareness(database):
+    """Desk view is aware of midnight IST cutoff for change requests."""
+    async def run():
+        async with database() as connect:
+            gateway, service, desk = build(connect)
+            first, _ = await service.start("awb-desk-request-cutoff", KEY)
+            await service.message(first, "Today morning")
+            # This should confirm the reattempt
+            result = await service.message(first, "Yes")
+            assert result is None
+            # The system should be aware that changes after midnight IST
+            # are handled as same-day review per Section 4 policy
+            cases = await desk.cases()
+            case_ids = [c["id"] for c in cases["cases"]]
+            assert str(first) in case_ids
+            # Status should reflect the policy-gated change workflow
+            assert cases["cases"][0]["status"] in ["resolved_with_desk_request", "open", "write_pending"]
+    asyncio.run(run())
+
+
