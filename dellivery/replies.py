@@ -161,6 +161,52 @@ OUTCOME_COPY = {
 }
 
 
+# Confirmed-booking change responses (Section 4): show the original booking,
+# the proposed replacement and that the desk reviews it without auto-amending.
+CHANGE_COPY = {
+    "en": {
+        "standard": "Your {booked} booking is still in place. The delivery desk will check whether it can be moved to {requested}.",
+        "standard_any": "Your {booked} booking is still in place. The delivery desk will review your change request.",
+        "same_day": "Your {booked} booking is still in place. This is a same-day change request; the delivery desk will check whether it can be moved to {requested}.",
+        "same_day_any": "Your {booked} booking is still in place. This is a same-day change request; the delivery desk will review it.",
+        "missed_window": "Your {booked} booking has passed. The delivery desk will check the current shipment state before considering {requested}.",
+        "missed_window_any": "Your {booked} booking has passed. The delivery desk will check the current shipment state.",
+        "reconcile": "Your booking is still being checked with Dellivery. The delivery desk will review your request once it is resolved.",
+        "handoff": "Your {booked} booking is still in place. I'll flag your request for the delivery desk.",
+    },
+    "hinglish": {
+        "standard": "Aapki {booked} delivery abhi book hai. Delivery desk check karega ki ise {requested} mein shift kiya ja sakta hai ya nahi.",
+        "standard_any": "Aapki {booked} delivery abhi book hai. Delivery desk aapka change request review karega.",
+        "same_day": "Aapki {booked} delivery abhi book hai. Yeh same-day change request hai; delivery desk check karega ki {requested} mein shift ho sakta hai ya nahi.",
+        "same_day_any": "Aapki {booked} delivery abhi book hai. Yeh same-day change request hai; delivery desk isse review karega.",
+        "missed_window": "Aapka {booked} slot beet chuka hai. Delivery desk current shipment state check karega, {requested} ke liye change consider karne se pehle.",
+        "missed_window_any": "Aapka {booked} slot beet chuka hai. Delivery desk current shipment state check karega.",
+        "reconcile": "Aapki booking abhi Dellivery se check ho rahi hai. Delivery desk iske resolve hone ke baad aapka request dekhega.",
+        "handoff": "Aapki {booked} delivery abhi book hai. Main aapka request delivery desk ko bhej raha hoon.",
+    },
+    "hi": {
+        "standard": "आपकी {booked} डिलीवरी अभी बुक है। डिलीवरी टीम जाँच करेगी कि इसे {requested} में बदला जा सकता है या नहीं।",
+        "standard_any": "आपकी {booked} डिलीवरी अभी बुक है। डिलीवरी टीम आपका बदलाव अनुरोध देखेगी।",
+        "same_day": "आपकी {booked} डिलीवरी अभी बुक है। यह उसी दिन का बदलाव अनुरोध है; डिलीवरी टीम जाँच करेगी कि इसे {requested} में बदला जा सकता है या नहीं।",
+        "same_day_any": "आपकी {booked} डिलीवरी अभी बुक है। यह उसी दिन का बदलाव अनुरोध है; डिलीवरी टीम इसे देखेगी।",
+        "missed_window": "आपका {booked} समय बीत चुका है। डिलीवरी टीम {requested} पर विचार करने से पहले वर्तमान शिपमेंट स्थिति जाँचेगी।",
+        "missed_window_any": "आपका {booked} समय बीत चुका है। डिलीवरी टीम वर्तमान शिपमेंट स्थिति जाँचेगी।",
+        "reconcile": "आपकी बुकिंग अभी Dellivery से जाँची जा रही है। डिलीवरी टीम इसे हल होने के बाद आपका अनुरोध देखेगी।",
+        "handoff": "आपकी {booked} डिलीवरी अभी बुक है। मैं आपका अनुरोध डिलीवरी टीम को भेज रहा हूँ।",
+    },
+    "ta": {
+        "standard": "உங்கள் {booked} வழங்கல் இன்னும் பதிவாக உள்ளது. அதை {requested} என மாற்ற முடியுமா என விநியோகக் குழு சரிபார்க்கும்.",
+        "standard_any": "உங்கள் {booked} வழங்கல் இன்னும் பதிவாக உள்ளது. விநியோகக் குழு உங்கள் மாற்றக் கோரிக்கையை ஆயும்.",
+        "same_day": "உங்கள் {booked} வழங்கல் இன்னும் பதிவாக உள்ளது. இது அன்றைய மாற்றக் கோரிக்கை; அதை {requested} என மாற்ற முடியுமா என விநியோகக் குழு சரிபார்க்கும்.",
+        "same_day_any": "உங்கள் {booked} வழங்கல் இன்னும் பதிவாக உள்ளது. இது அன்றைய மாற்றக் கோரிக்கை; விநியோகக் குழு இதை ஆயும்.",
+        "missed_window": "உங்கள் {booked} நேரம் கடந்துவிட்டது. {requested} என மாற்றுவதைப் பரிசீலிக்கும் முன் விநியோகக் குழு தற்போதைய ஏற்றுமதி நிலையைச் சரிபார்க்கும்.",
+        "missed_window_any": "உங்கள் {booked} நேரம் கடந்துவிட்டது. விநியோகக் குழு தற்போதைய ஏற்றுமதி நிலையைச் சரிபார்க்கும்.",
+        "reconcile": "உங்கள் பதிவு இன்னும் Dellivery-யுடன் சரிபார்க்கப்படுகிறது. அது தீர்ந்தபின் விநியோகக் குழு உங்கள் கோரிக்கையை ஆயும்.",
+        "handoff": "உங்கள் {booked} வழங்கல் இன்னும் பதிவாக உள்ளது. உங்கள் கோரிக்கையை விநியோகக் குழுவுக்கு அனுப்புகிறேன்.",
+    },
+}
+
+
 CONCISE_OPENERS = {
     "en": {
         "open": "Delivery missed. What day and slot work?",

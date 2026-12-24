@@ -2,12 +2,13 @@
 
 import base64
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 from psycopg.rows import dict_row
 
 from dellivery.conversations import ConversationError, Conversations
+from dellivery.desk_requests import SLOTS, DeskRequests
 from dellivery.outcomes import contains_payment_credentials
 from dellivery.policy import FINANCIAL
 from dellivery.scheduling import contains, normalize
@@ -37,6 +38,7 @@ class Desk:
         self.conversations = conversations
         self.tenant_id = tenant_id
         self.connection = conversations.connection
+        self.requests = conversations.requests
         self.reminder_after = reminder_after
         self.handoff_after = handoff_after
 
@@ -57,8 +59,12 @@ class Desk:
                         AND (%(status)s::text IS NULL OR status = %(status)s)
                         AND (%(owner)s::text IS NULL OR coalesce(owner_name, '') = %(owner)s)
                 )
-                SELECT id, shipment_id, incident_id, language, owner_name, brand, reason_code,
-                       attempt_no, attempted_at, action_status, status, closed
+                SELECT id::text, shipment_id::text, incident_id::text, language, owner_name,
+                       brand, reason_code, attempt_no, attempted_at, action_status, status, closed,
+                       desk_request_id::text, request_revision, original_date, original_slot,
+                       requested_date, requested_slot, request_timestamp, review_kind,
+                       request_priority, request_owner, request_status, outcome, evidence,
+                       updated_date, updated_slot
                 FROM filtered
                 WHERE %(after_at)s::timestamptz IS NULL
                    OR (closed, attempted_at, id) > (%(after_closed)s, %(after_at)s, %(after_id)s)
@@ -156,8 +162,12 @@ class Desk:
 
     async def takeover(self, conversation_id: UUID, operator: str) -> dict:
         async with self.connection() as conn, conn.transaction():
-            owner, revision, contact, active, action_id, action_status = await self._locked_case(conn, conversation_id)
-            if not active or action_status == "acknowledged":
+            (
+                owner, revision, contact, active, incident, action_id, action_status,
+                request_status, request_id,
+            ) = await self._locked_case(conn, conversation_id)
+            open_request = request_status == "pending"
+            if not active or action_status == "acknowledged" and not open_request:
                 raise ConversationError(409)
             if owner is not None:
                 if owner != operator:
@@ -172,6 +182,11 @@ class Desk:
                 """,
                 (operator, conversation_id),
             )
+            if request_id is not None:
+                await conn.execute(
+                    "UPDATE desk_requests SET owner_name = %s WHERE id = %s AND status = 'pending'",
+                    (operator, request_id),
+                )
             if action_id is not None:
                 await self.conversations._withdraw_pending(conn, action_id, event="cancelled_by_takeover")
             await conn.execute(
@@ -185,15 +200,94 @@ class Desk:
         if not normalized or contains_payment_credentials(normalized) or contains(normalized, FINANCIAL):
             raise ConversationError(422)
         async with self.connection() as conn, conn.transaction():
-            owner, _, contact, active, _, action_status = await self._locked_case(conn, conversation_id)
+            (
+                owner, _, contact, active, _, _, action_status,
+                request_status, _,
+            ) = await self._locked_case(conn, conversation_id)
+            open_request = request_status == "pending"
             if (
                 owner != operator or not active or contact is None
-                or action_status in {"acknowledged", "dispatching", "reconcile"}
+                or action_status in {"dispatching", "reconcile"}
+                or action_status == "acknowledged" and not open_request
             ):
                 raise ConversationError(409)
             if (await self.conversations._preference(conn, self.tenant_id, contact))[0]:
                 raise ConversationError(409)
             await self.conversations._record(conn, conversation_id, "operator", text)
+
+    async def revise_request(
+        self, conversation_id: UUID, operator: str, *,
+        requested_date: date | None, requested_slot: str | None,
+        expected_revision: int | None = None,
+    ) -> dict:
+        """Revise the replacement on an open desk request under ownership and STOP guards."""
+        if requested_slot is not None and requested_slot not in SLOTS:
+            raise ConversationError(422)
+        if expected_revision is not None and expected_revision < 1:
+            raise ConversationError(422)
+        async with self.connection() as conn, conn.transaction():
+            (
+                owner, _, contact, active, incident, _, action_status,
+                request_status, _,
+            ) = await self._locked_case(conn, conversation_id)
+            await self._guard_request_access(
+                conn, operator, contact, active, action_status, request_status, owner,
+            )
+            request = await self.requests.get_open(conn, self.tenant_id, incident)
+            if request is None:
+                raise ConversationError(409)
+            revised = await self.requests.revise(
+                conn, request, requested_date=requested_date, requested_slot=requested_slot,
+                expected_revision=expected_revision,
+            )
+            return {"desk_request": revised}
+
+    async def progress_request(
+        self, conversation_id: UUID, operator: str, *, status: str,
+        outcome: str | None = None, evidence: str | None = None,
+        updated_date: date | None = None, updated_slot: str | None = None,
+        expected_revision: int | None = None,
+    ) -> dict:
+        """Close a desk request after dispatch evidence or a recorded inability to change."""
+        if status not in {"approved", "rejected", "cancelled"}:
+            raise ConversationError(422)
+        if status == "approved" and (
+            not evidence or not evidence.strip() or updated_date is None or updated_slot not in SLOTS
+        ):
+            raise ConversationError(422)
+        if status == "rejected" and not outcome:
+            raise ConversationError(422)
+        if expected_revision is not None and expected_revision < 1:
+            raise ConversationError(422)
+        async with self.connection() as conn, conn.transaction():
+            (
+                owner, _, contact, active, incident, _, action_status,
+                request_status, _,
+            ) = await self._locked_case(conn, conversation_id)
+            await self._guard_request_access(
+                conn, operator, contact, active, action_status, request_status, owner,
+            )
+            request = await self.requests.get_open(conn, self.tenant_id, incident)
+            if request is None:
+                raise ConversationError(409)
+            closed = await self.requests.close(
+                conn, request, status=status, outcome=outcome, evidence=evidence,
+                updated_date=updated_date, updated_slot=updated_slot,
+                expected_revision=expected_revision, operator=operator,
+            )
+            return {"desk_request": closed}
+
+    async def _guard_request_access(
+        self, conn, operator: str, contact, active: bool,
+        action_status: str | None, request_status: str | None, owner: str | None,
+    ) -> None:
+        if (
+            owner != operator or not active or action_status != "acknowledged"
+            or request_status != "pending" or contact is None
+        ):
+            raise ConversationError(409)
+        if (await self.conversations._preference(conn, self.tenant_id, contact))[0]:
+            raise ConversationError(409)
 
     async def _locked_case(self, conn, conversation_id):
         shipment = await (await conn.execute(
@@ -209,10 +303,12 @@ class Desk:
         row = await (await conn.execute(
             """
             SELECT c.owner_name, c.owner_revision, c.contact_digest,
-                   c.incident_id = %s, c.action_id,
-                   a.status
+                   c.incident_id = %s, c.incident_id, c.action_id, a.status,
+                   dr.status, dr.id
             FROM conversations c
             LEFT JOIN tms_actions a ON a.id = c.action_id
+            LEFT JOIN desk_requests dr ON dr.tenant_id = c.tenant_id
+                AND dr.incident_id = c.incident_id AND dr.status = 'pending'
             WHERE c.tenant_id = %s AND c.id = %s FOR UPDATE OF c
             """,
             (shipment[0], self.tenant_id, conversation_id),

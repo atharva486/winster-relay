@@ -1,7 +1,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
@@ -248,9 +248,9 @@ def test_desk_request_created_on_acknowledged_booking(database):
             first, _ = await service.start("awb-desk-request", KEY)
             # The flow: open case, confirm reattempt, then request desk
             await service.message(first, "Today morning")
-            # This should confirm the reattempt
+            # Confirm the reattempt and verify the acknowledged booking receipt
             result = await service.message(first, "Yes")
-            assert result is None
+            assert result == "The delivery re-attempt is scheduled for 21-12-2026 in the morning."
             # Now request the desk - this should create a desk request
             await service.message(first, "Talk to the delivery desk")
             # Check desk cases shows the request was created
@@ -286,9 +286,9 @@ def test_desk_request_with_stop_priority(database):
             gateway, service, desk = build(connect)
             first, _ = await service.start("awb-desk-request-stop", KEY)
             await service.message(first, "Today morning")
-            # This should confirm the reattempt
+            # Confirm the reattempt and verify the acknowledged booking receipt
             result = await service.message(first, "Yes")
-            assert result is None
+            assert result == "The delivery re-attempt is scheduled for 21-12-2026 in the morning."
             # Request the desk
             await service.message(first, "Talk to the delivery desk")
             # Now send STOP - should suppress further outreach
@@ -308,9 +308,9 @@ def test_desk_request_persists_through_desk_access(database):
             gateway, service, desk = build(connect)
             first, _ = await service.start("awb-desk-request-access", KEY)
             await service.message(first, "Today morning")
-            # This should confirm the reattempt
+            # Confirm the reattempt and verify the acknowledged booking receipt
             result = await service.message(first, "Yes")
-            assert result is None
+            assert result == "The delivery re-attempt is scheduled for 21-12-2026 in the morning."
             # Request the desk
             await service.message(first, "Talk to the delivery desk")
             # Login as desk operator
@@ -331,22 +331,41 @@ def test_desk_request_persists_through_desk_access(database):
 
 
 def test_desk_request_midnight_cutoff_awareness(database):
-    """Desk view is aware of midnight IST cutoff for change requests."""
+    """Section 4 calendar cutoff: standard before midnight, same-day at midnight, missed after."""
     async def run():
         async with database() as connect:
-            gateway, service, desk = build(connect)
-            first, _ = await service.start("awb-desk-request-cutoff", KEY)
-            await service.message(first, "Today morning")
-            # This should confirm the reattempt
-            result = await service.message(first, "Yes")
-            assert result is None
-            # The system should be aware that changes after midnight IST
-            # are handled as same-day review per Section 4 policy
-            cases = await desk.cases()
-            case_ids = [c["id"] for c in cases["cases"]]
-            assert str(first) in case_ids
-            # Status should reflect the policy-gated change workflow
-            assert cases["cases"][0]["status"] in ["resolved_with_desk_request", "open", "write_pending"]
+            now = datetime(2026, 12, 21, 4, tzinfo=UTC)  # 21 Dec 09:30 IST
+            gateway, service, desk = build(connect, lambda: now)
+            cases = {}
+
+            for name, request_at, expected_kind in (
+                ("standard", datetime(2026, 12, 21, 18, 29, tzinfo=UTC), "standard"),
+                ("same_day", datetime(2026, 12, 21, 18, 30, tzinfo=UTC), "same_day"),
+                ("missed_window", datetime(2026, 12, 22, 18, 30, tzinfo=UTC), "missed_window"),
+            ):
+                now = datetime(2026, 12, 21, 4, tzinfo=UTC)
+                case, _ = await service.start(f"awb-cutoff-{name}", KEY)
+                await service.message(case, "Tomorrow evening")
+                assert await service.message(case, "Yes") == (
+                    "The delivery re-attempt is scheduled for 22-12-2026 in the evening."
+                )
+                now = request_at
+                reply = await service.message(case, "Move to 23 December morning")
+                assert reply is not None and "22 December evening" in reply and "23 December morning" in reply
+                assert "delivery desk" in reply
+                cases[name] = (case, expected_kind)
+
+            queue = {row["id"]: row for row in (await desk.cases())["cases"]}
+            for name, (case, expected_kind) in cases.items():
+                row = queue[str(case)]
+                assert row["status"] == "resolved_with_desk_request"
+                assert row["action_status"] == "acknowledged"
+                assert row["original_date"] == date(2026, 12, 22)
+                assert row["original_slot"] == "evening"
+                assert row["requested_date"] == date(2026, 12, 23)
+                assert row["requested_slot"] == "morning"
+                assert row["review_kind"] == expected_kind
+            assert [kind for kind, _ in gateway.writes] == ["reattempt"] * 3
     asyncio.run(run())
 
 

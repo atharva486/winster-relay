@@ -24,7 +24,11 @@ from dellivery.outcomes import (
     WITHDRAWALS, AddressDraft, contains_payment_credentials, parse_address, requested_outcomes,
 )
 from dellivery.policy import ABUSE, FINANCIAL, is_off_topic
-from dellivery.replies import CONCISE_OPENERS, OPENERS, OUTCOME_COPY, REPLIES
+from dellivery.errors import ConversationError
+from dellivery.desk_requests import (
+    DeskRequests, is_change_request, is_desk_request, requested_replacement,
+)
+from dellivery.replies import CHANGE_COPY, CONCISE_OPENERS, OPENERS, OUTCOME_COPY, REPLIES
 from dellivery.scheduling import (
     IST, NO, SLOT_CLOSE, command, is_confirmation, contains, is_opt_out, normalize,
     parse_slot, valid_slot,
@@ -43,12 +47,6 @@ class Gateway(Protocol):
         self, api_key: str, kind: ActionKind, write: Write, *, previously_dispatched: bool,
         authorize: Callable[[], Awaitable[bool]],
     ) -> None: ...
-
-
-class ConversationError(Exception):
-    def __init__(self, status: int) -> None:
-        self.status = status
-        super().__init__("Conversation request could not be completed")
 
 
 @dataclass(frozen=True)
@@ -81,6 +79,7 @@ class Conversations:
         self.interpreter = interpreter
         self.intake = NdrIntake(connection, cipher, secret)
         self.actions = ActionStore(connection, cipher, on_acknowledged=self._persist_receipt)
+        self.requests = DeskRequests(connection, clock)
 
     def policy_for(self, brand: str | None) -> BrandPolicy:
         return self.brands.get((brand or "").strip().casefold(), DEFAULT)
@@ -387,10 +386,13 @@ class Conversations:
             await self._record(conn, conversation_id, "customer", stored_text)
             return Turn(silence=True)
 
-        # If customer requests the desk, create a desk request for acknowledged bookings
-        if text.strip().lower() == "talk to the delivery desk":
-            await self._create_desk_request_for_acknowledged(conn, conversation_id)
-            return await self._handoff(conn, conversation_id, language)
+        # A confirmed booking can be questioned or reassigned to the desk, but never
+        # auto-amended. Handle that before scheduling or confirmation rules.
+        amendment = await self._amendment_turn(
+            conn, conversation_id, tenant, ship, incident, language, raw, text, existing, brand, sealed,
+        )
+        if amendment is not None:
+            return amendment
 
         policy = self.policy_for(self.stored_brand(brand, sealed))
         detected, explicit_switch = reply_language(text, language)
@@ -841,61 +843,72 @@ class Conversations:
             (tenant, contact),
         )
 
-    async def _create_desk_request_for_acknowledged(
-        self, conn, conversation_id: UUID,
-    ) -> None:
-        """Create a desk request when a customer requests a change to an acknowledged booking.
-
-        Stores the original TMS-acknowledged slot and marks the request as pending,
-        allowing the desk to review and decide on a replacement without auto-amending.
-        The original acknowledged slot stays visible per the confirmed-booking change policy.
-        """
-        # Fetch conversation state to get the original slot details
+    async def _amendment_turn(
+        self, conn, conversation_id: UUID, tenant: UUID, ship: UUID, incident: UUID,
+        language: str, raw: str, text: str, action_id: UUID | None,
+        brand: str | None, sealed: bytes,
+    ) -> Turn | None:
+        """Record a desk review request for an acknowledged booking (policy Section 4)."""
+        if action_id is None or not (is_desk_request(text) or is_change_request(text)):
+            return None
+        if contains_payment_credentials(text) or contains(text, ABUSE) or contains(text, FINANCIAL):
+            return None
         row = await (await conn.execute(
             """
-            SELECT c.proposal_date, c.proposal_slot, c.shipment_id, i.incident_id,
-                   c.tenant_id, a.status AS action_status, a.kind
-            FROM conversations c
-            JOIN ndr_shipments s ON s.id = c.shipment_id
-            JOIN ndr_incidents i ON i.id = c.incident_id
-            LEFT JOIN tms_actions a ON a.id = c.action_id
-            WHERE c.id = %s
+            SELECT a.status, a.kind, c.proposal_date, c.proposal_slot
+            FROM tms_actions a JOIN conversations c ON c.id = %s
+            WHERE a.id = %s AND a.tenant_id = %s AND a.incident_id = %s
             """,
-            (conversation_id,),
+            (conversation_id, action_id, tenant, incident),
         )).fetchone()
         if row is None:
-            return
-        proposal_date, proposal_slot, shipment_id, incident_id, tenant_id, action_status, action_kind = row
+            return None
+        status, kind, booked_date, booked_slot = row
+        if kind != "reattempt" or booked_date is None or booked_slot is None:
+            return None
+        detected, _ = reply_language(text, language)
+        if detected not in CHANGE_COPY or detected not in self.policy_for(self.stored_brand(brand, sealed)).languages:
+            return None
+        language = detected
+        await conn.execute("UPDATE conversations SET language = %s WHERE id = %s", (language, conversation_id))
+        await self._record(conn, conversation_id, "customer", raw)
+        copy = CHANGE_COPY[language]
+        booked = self._change_label(language, booked_date, booked_slot)
+        if status != "acknowledged":
+            # Uncertain or in-flight original write: never start a competing change.
+            return Turn(text=copy["reconcile"])
 
-        # Only create a desk request for acknowledged bookings
-        if action_status != "acknowledged":
-            return
-
-        # Check if a desk request already exists for this tenant and incident
-        existing = await (await conn.execute(
-            "SELECT id FROM desk_requests WHERE tenant_id = %s AND incident_id = %s",
-            (tenant_id, incident_id),
-        )).fetchone()
-        if existing is not None:
-            # Already have a desk request; don't create a duplicate
-            return
-
-        # Create a desk request storing the original acknowledged slot
-        await conn.execute(
-            """
-            INSERT INTO desk_requests (
-                id, tenant_id, incident_id, shipment_id,
-                original_slot, original_date,
-                requested_slot, requested_date,
-                request_timestamp, priority, status
-            ) VALUES (
-                gen_random_uuid(), %s, %s, %s,
-                %s, %s, NULL, NULL,
-                clock_timestamp(), 0, 'pending'
+        requested_date = requested_slot = None
+        if is_change_request(text):
+            requested_date, requested_slot = requested_replacement(
+                text, self.clock().astimezone(IST).date(),
             )
-            """,
-            (tenant_id, incident_id, shipment_id, proposal_slot, proposal_date),
+        request = await self.requests.create_or_revise(
+            conn, tenant=tenant, incident=incident, shipment=ship,
+            original_date=booked_date, original_slot=booked_slot,
+            requested_date=requested_date, requested_slot=requested_slot,
         )
+        await self._handoff(conn, conversation_id, language)
+        key = request.review_kind
+        if requested_date is None and requested_slot is None:
+            key += "_any"
+        reply = copy[key].format(
+            booked=booked,
+            requested=self._change_label(language, requested_date, requested_slot) or "",
+        )
+        return Turn(text=reply)
+
+    def _change_label(self, language: str, day: date | None, slot: str | None) -> str | None:
+        if day is None and slot is None:
+            return None
+        copy = REPLIES[language]
+        label = f"{day.day} {day:%B}" if (language == "en" and day is not None) else (
+            day.strftime("%d-%m-%Y") if day is not None else ""
+        )
+        parts = [label, copy[slot]] if day is not None and slot is not None else (
+            [label] if day is not None else [copy[slot]]
+        )
+        return " ".join(part for part in parts if part)
 
     @staticmethod
     def _summary(language, template, day, slot) -> str:

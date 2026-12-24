@@ -4,6 +4,8 @@ import hashlib
 import hmac
 import secrets
 from dataclasses import dataclass, field
+from datetime import date
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, FastAPI, Request, Response
@@ -35,6 +37,24 @@ class Login(BaseModel):
 
 class Reply(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
+
+
+Slot = Literal["morning", "afternoon", "evening"]
+
+
+class RequestRevision(BaseModel):
+    requested_date: date | None = None
+    requested_slot: Slot | None = None
+    expected_revision: int | None = Field(default=None, ge=1)
+
+
+class RequestDecision(BaseModel):
+    status: Literal["approved", "rejected", "cancelled"]
+    outcome: str | None = Field(default=None, max_length=1000)
+    evidence: str | None = Field(default=None, max_length=1000)
+    updated_date: date | None = None
+    updated_slot: Slot | None = None
+    expected_revision: int | None = Field(default=None, ge=1)
 
 
 def _digest(value: str) -> bytes:
@@ -128,6 +148,25 @@ def attach_desk(app: FastAPI, desk: Desk, access: DeskAccess, chat: CustomerChat
     async def reply(request: Request, conversation_id: UUID, body: Reply):
         await desk.reply(conversation_id, await operator(request, mutate=True), body.text)
         return Response(status_code=204)
+
+    @router.post("/cases/{conversation_id}/request")
+    async def revise_request(request: Request, conversation_id: UUID, body: RequestRevision, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return await desk.revise_request(
+            conversation_id, await operator(request, mutate=True),
+            requested_date=body.requested_date, requested_slot=body.requested_slot,
+            expected_revision=body.expected_revision,
+        )
+
+    @router.post("/cases/{conversation_id}/request/decision")
+    async def progress_request(request: Request, conversation_id: UUID, body: RequestDecision, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return await desk.progress_request(
+            conversation_id, await operator(request, mutate=True), status=body.status,
+            outcome=body.outcome, evidence=body.evidence,
+            updated_date=body.updated_date, updated_slot=body.updated_slot,
+            expected_revision=body.expected_revision,
+        )
 
     if chat is not None:
         @router.post("/cases/{conversation_id}/chat-link")
