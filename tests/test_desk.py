@@ -9,6 +9,7 @@ from cryptography.fernet import Fernet
 
 from dellivery.api import create_app
 from dellivery.conversations import ConversationError, Conversations
+from dellivery.customer_chat import CustomerChat
 from dellivery.desk import Desk
 from dellivery.desk_api import DeskAccess
 from dellivery.intake import NdrEvent
@@ -217,6 +218,17 @@ def test_metrics_exclude_evaluator_conversations_and_keep_delivery_unknown(datab
                 with pytest.raises(ConversationError) as error:
                     await service.start(awb, KEY, evaluation=True)
                 assert error.value.status == 409
+            untouched = await desk.metrics()
+            assert untouched["chat_ready"] == 1
+            assert untouched["chat_opened"] == untouched["resolved"] == 0
+            assert untouched["contacted"] is None
+            chat = CustomerChat(service)
+            link = await chat.issue(service.tenant_for_key(KEY), live)
+            assert (await desk.metrics())["chat_opened"] == 0
+            await chat.state(link)
+            await chat.state(link)
+            assert (await desk.metrics())["chat_opened"] == 1
+            assert untouched["recovery_action_pct"] == 0
             eval_key = "fixture-evaluator-only"
             evaluate, _ = await service.start("evaluation", eval_key, evaluation=True)
             with pytest.raises(ConversationError) as conflict:
@@ -228,7 +240,18 @@ def test_metrics_exclude_evaluator_conversations_and_keep_delivery_unknown(datab
             metrics = await desk.metrics()
             assert metrics["eligible"] == metrics["resolved"] == metrics["recovery_actions"] == 1
             assert metrics["recovery_action_pct"] == 100
-            assert metrics["verified_rescued_pct"] is metrics["contacted"] is None
+            assert metrics["chat_opened"] == metrics["replied"] == 1
+            assert metrics["contacted"] is None
+            assert metrics["verified_rescued_pct"] is None
+
+            returned, _ = await service.start("return-case", KEY)
+            await service.message(returned, "Return it")
+            await service.message(returned, "Yes")
+            metrics = await desk.metrics()
+            assert metrics["replied"] == metrics["resolved"] == 2
+            assert metrics["recovery_actions"] == 1
+            assert metrics["recovery_action_pct"] == 50
+
             eval_metrics = await Desk(service, service.tenant_for_key(eval_key)).metrics()
             assert eval_metrics["eligible"] == eval_metrics["resolved"] == 0
 

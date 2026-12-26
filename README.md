@@ -26,7 +26,7 @@ The mock TMS tests cover a write committed before its response was dropped. The 
 
 The action store accepts a confirmed payload inside the caller's database transaction. It encrypts the payload, assigns a stable idempotency key, and records each dispatch transition in an append-only event table. Overlapping workers claim different jobs, and an expired worker claim cannot overwrite a newer result. A restarted worker can replay a job within a verified window or mark it for reconciliation. The pilot uses a 45-second lease for at most 30 seconds of adapter work.
 
-The worker is exercised through tests with a simulated TMS. Before enabling it in the app, connect the confirmation and eligibility checks for ownership, STOP, and terminal shipments. The deployment needs a persistent payload encryption key shared by all workers.
+The write-back worker rechecks ownership, STOP and shipment eligibility before sending an action. The deployment needs a persistent payload encryption key shared by all workers.
 
 ## Checkpoint 3 — NDR intake
 
@@ -52,7 +52,7 @@ Live evaluator probes verified serviceability, address correction, prepaid, retu
 
 The optional desk API offers authenticated filters, shipment timelines, takeover, and operator replies. A taken-over conversation keeps incoming messages visible to the desk and blocks automated writes before transmission. STOP also blocks operator replies. Operator sessions use an HttpOnly cookie and CSRF validation for mutations.
 
-The follow-up sweep can create one inbox reminder after two hours without a reply and route unresolved conversations to the desk after 24 hours of inactivity. It skips opted-out, historical, superseded, and evaluator cases. Evaluator and operational conversations require separate TMS keys. Resolved cases remain available for review, and desk mutations are blocked. Desk metrics cover the operational conversation cohort and report outbound contact and verified rescue as unavailable without delivery evidence.
+The follow-up sweep can create one inbox reminder after two hours without a reply and route unresolved conversations to the desk after 24 hours of inactivity. It skips opted-out, historical, superseded, and evaluator cases. Evaluator and operational conversations require separate TMS keys. Resolved cases remain available for review, and desk mutations are blocked. Desk metrics cover operational conversations with an opener. Chats opened counts successful authenticated views of a private chat, once per incident. The opener marks the chat ready. Outbound contact is unavailable without dispatch evidence. Resolved counts cases with a TMS-acknowledged outcome, and the rescue action rate counts acknowledged rebooking, address correction and prepaid requests as a share of chats ready. Median resolution runs from the failed attempt to the TMS acknowledgement. Verified delivery requires a downstream shipment outcome.
 
 ## Checkpoint 7 — Browser walkthrough
 
@@ -70,7 +70,7 @@ WINSTER_DEMO_SECRET=replace-with-a-stable-local-secret-of-at-least-32-bytes \
 uv run --locked python -m dellivery.demo
 ```
 
-Open `http://127.0.0.1:8765/` and sign in as `Fatima` with the configured demo password. In the unreachable case, open its chat link, suggest tomorrow morning, change to afternoon, then confirm. The desk timeline shows one acknowledged booking after two send authorizations. The simulator makes no real shipment or messaging calls. External invitations and public hosting remain pending.
+Open `http://127.0.0.1:8765/` and sign in as `Fatima` with the configured demo password. In the unreachable case, open its chat link, suggest tomorrow morning, change to afternoon, then confirm. The desk timeline shows one acknowledged booking after two send authorizations. The simulator makes no real shipment or messaging calls. The hosted desk is available on [Render](https://winster-relay.onrender.com/). The pilot opens customer chats through private links. Automated external invitations are a rollout dependency.
 
 The chat accepts natural scheduling replies such as `parso 9am`, `23 ko`, and `nhi 9am ki kijiye`. It keeps the agreed date during a time correction and asks for confirmation of the resulting delivery window. Exact arrival times are unavailable. A handed-off chat shows that it is waiting for the desk.
 
@@ -78,11 +78,11 @@ A customer can switch languages during the same chat. For example, replying in E
 
 ## Checkpoint 8 — Pilot evaluation
 
-The [public pilot pack](https://github.com/neeraj0786/aiopen-r2-datasets/releases/tag/dellivery-v1) can be replayed through the evaluator against a simulated TMS. The suite checks structured fields, TMS writes, and customer receipts. Silence, abuse, off-topic requests, and financial demands are scored against their expected handling. STOP is scored against the kickoff policy of immediate silence and an opt-out write.
+The [public pilot pack](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797841775583-dellivery_pack_v1.1.zip) can be replayed through the evaluator against a simulated TMS. The suite checks structured fields, TMS writes, and customer receipts. Silence, abuse, off-topic requests, and financial demands are scored against their expected handling. STOP is scored against the kickoff policy of immediate silence and an opt-out write.
 
 ```sh
 DELLIVERY_TEST_DATABASE_URL=postgresql://localhost/dellivery_test \
-uv run --locked python -m dellivery.eval /path/to/dellivery_pack_v1.zip
+uv run --locked python -m dellivery.eval /path/to/dellivery_pack_v1.1.zip
 ```
 
 The scorer emits aggregate JSON and deletes its temporary test schema. It reports the complete public regression and a deterministic template partition. Public examples informed development. Add `--allocated-cost-inr` to calculate cost per accepted recovery action. Cost per verified rescue requires actual delivery evidence.
@@ -95,7 +95,7 @@ The benchmark sends 40 concurrent desk reads and 20 concurrent local customer tu
 
 ```sh
 DELLIVERY_TEST_DATABASE_URL=postgresql://localhost/dellivery_test \
-uv run --locked python -m dellivery.benchmark /path/to/dellivery_pack_v1.zip
+uv run --locked python -m dellivery.benchmark /path/to/dellivery_pack_v1.1.zip
 ```
 
 The recorded local run completed all 60 requests and imported all 2,000 events. Desk p95 was 225 ms and local-turn p95 was 358 ms. The run used ASGI transport and a simulated feed. Live TMS latency, throttling, and production capacity need separate measurement.
@@ -145,9 +145,7 @@ The Dockerfile serves port 8765. Live operator cookies require HTTPS. The browse
 Set `GEMINI_API_KEY` or `gemini_api_key` in the service environment to use Gemini.
 `WINSTER_GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. If no Gemini key is
 configured, `OPENAI_API_KEY` enables OpenAI and `WINSTER_OPENAI_MODEL` overrides its model.
-The model is used for short booking replies the local rules do not already
-recognize, only while a valid reattempt proposal awaits consent. The request
-contains approved conversational words and a fixed classification prompt.
+The model interprets eligible short typed replies while a delivery window or corrected address awaits confirmation. The request contains approved conversational words and a fixed classification prompt. Menu selections run locally. The service checks the current proposal and consent again after inference.
 Shipment details, chat history, addresses and credentials stay local.
 
 The model returns a confirmation or unclear decision. Scheduling, consent

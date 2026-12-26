@@ -57,9 +57,14 @@ def test_concurrent_confirmations_share_one_encrypted_action(database):
         async with database() as connect:
             store = ActionStore(connect, Fernet(Fernet.generate_key()))
             proposal = action()
-            first, second = await asyncio.gather(
-                enqueue(connect, store, proposal), enqueue(connect, store, proposal)
-            )
+            async with connect() as conn, conn.transaction():
+                await seed(conn, proposal)
+
+            async def confirm():
+                async with connect() as conn, conn.transaction():
+                    return await store.enqueue(conn, proposal)
+
+            first, second = await asyncio.gather(confirm(), confirm())
             assert first == second
             with pytest.raises(ActionConflict, match="different action details"):
                 await enqueue(connect, store, replace(proposal, body=b'{"slot":"morning"}'))

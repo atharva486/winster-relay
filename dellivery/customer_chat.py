@@ -70,6 +70,12 @@ class CustomerChat:
         async with self.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             row = await self._resolve(conn, cur, token)
             case = row["id"]
+            if row["chat_opened_at"] is None and not row["opted_out"]:
+                await conn.execute(
+                    """UPDATE conversations SET chat_opened_at = clock_timestamp()
+                       WHERE id = %s AND chat_opened_at IS NULL""",
+                    (case,),
+                )
             await cur.execute(
                 """
                 SELECT role AS event, created_at AS time, id::text AS sequence, sealed_text
@@ -121,7 +127,7 @@ class CustomerChat:
             raise ConversationError(404)
         await cur.execute(
             """
-            SELECT c.id, c.language, c.owner_name, p.opted_out, c.handoff,
+            SELECT c.id, c.language, c.owner_name, p.opted_out, c.handoff, c.chat_opened_at,
                    c.proposal_kind, c.proposal_date, c.proposal_slot, c.proposal_revision,
                    c.awaiting_confirmation, c.pending_clock, c.is_evaluation,
                    i.brand, i.sealed_context, i.reason_code,

@@ -13,7 +13,7 @@ type Case = {
 }
 type EventEntry = { event: string; time: string; sequence: string; text?: string; actor?: string; action?: string }
 type Timeline = { case: Case; events: EventEntry[] }
-type Metrics = { chat_ready: number; replied: number; resolved: number; recovery_action_pct: number | null; median_resolution_seconds: number | null }
+type Metrics = { chat_ready: number; chat_opened: number; resolved: number; recovery_action_pct: number | null; median_resolution_seconds: number | null }
 type Session = { operator: string; csrf_token: string }
 type MenuOption = { label: string; text: string; intent: string; revision: number }
 type Thread = { messages: EventEntry[]; can_reply: boolean; language: string; operator: string | null; handoff: boolean; options: MenuOption[] }
@@ -163,11 +163,14 @@ function Ops({ session, logout }: { session: Session; logout: () => void }) {
       {error && <p role="alert" className="error">{error}</p>}
       <div className="metrics">
         <Metric name="Chats ready" value={metrics?.chat_ready} />
-        <Metric name="Customer replies" value={metrics?.replied} />
+        <Metric name="Chats opened" value={metrics?.chat_opened} />
         <Metric name="Resolved" value={metrics?.resolved} />
-        <Metric name="Recovery action rate" value={metrics?.recovery_action_pct == null ? undefined : `${Math.round(metrics.recovery_action_pct)}%`} />
-        <Metric name="Median resolution" value={duration == null ? undefined : `${Math.max(1, Math.round(duration / 60))} min`} />
+        <Metric name="Rescue action rate" value={metrics?.recovery_action_pct == null ? undefined : `${Math.round(metrics.recovery_action_pct)}%`} />
+        <Metric name="Median time to resolve" value={duration == null ? undefined : `${Math.max(1, Math.round(duration / 60))} min`} />
       </div>
+      <p className="muted">Rescue action rate is the share of chats with a TMS-confirmed rebooking, address correction, or prepaid request. Outbound contact and verified delivery rates are unavailable in this web-chat pilot.
+        {metrics && ` Chats without an acknowledged outcome: ${metrics.chat_ready - metrics.resolved}.`}
+      </p>
       <div className="work">
         <section className="cases" aria-label="NDR queue">
           <div className="panel-head"><h2>Cases</h2></div>

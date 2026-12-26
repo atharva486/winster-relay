@@ -8,7 +8,7 @@ from uuid import UUID
 from psycopg.rows import dict_row
 
 from dellivery.conversations import ConversationError, Conversations
-from dellivery.desk_requests import SLOTS, DeskRequests
+from dellivery.desk_requests import SLOTS
 from dellivery.outcomes import contains_payment_credentials
 from dellivery.policy import FINANCIAL
 from dellivery.scheduling import contains, normalize
@@ -125,14 +125,14 @@ class Desk:
                 """
                 SELECT count(*) AS eligible,
                        count(*) FILTER (WHERE opener.at IS NOT NULL) AS chat_ready,
+                       count(*) FILTER (WHERE c.chat_opened_at IS NOT NULL) AS chat_opened,
                        count(*) FILTER (WHERE customer.at IS NOT NULL) AS replied,
                        count(*) FILTER (WHERE a.at IS NOT NULL) AS resolved,
-                       count(*) FILTER (WHERE a.at IS NOT NULL AND d.action_kind
-                           IN ('reattempt', 'address_update', 'prepaid')) AS recovery_actions,
+                       count(*) FILTER (WHERE a.recovered) AS recovery_actions,
                        percentile_cont(0.5) WITHIN GROUP (
                            ORDER BY extract(epoch FROM a.at - d.attempted_at)
                        ) AS median_resolution_seconds
-                FROM desk_cases d
+                FROM desk_cases d JOIN conversations c ON c.id = d.id
                 LEFT JOIN LATERAL (
                     SELECT min(created_at) AS at FROM conversation_messages
                     WHERE conversation_id = d.id AND role = 'opener'
@@ -142,7 +142,8 @@ class Desk:
                     WHERE conversation_id = d.id AND role = 'customer'
                 ) customer ON true
                 LEFT JOIN LATERAL (
-                    SELECT min(e.occurred_at) AS at
+                    SELECT min(e.occurred_at) AS at,
+                           bool_or(ta.kind IN ('reattempt', 'address_update', 'prepaid')) AS recovered
                     FROM tms_actions ta JOIN tms_action_events e ON e.action_id = ta.id
                     WHERE ta.tenant_id = d.tenant_id AND ta.incident_id = d.incident_id
                         AND ta.kind <> 'opt_out' AND e.event = 'acknowledged'

@@ -20,4 +20,4 @@ Week one measures outreach latency and coverage, replies versus the 35% phone ba
 
 A lost response can hide an accepted write. A late confirmation can apply to an obsolete slot. The poller can miss events across shifting pages. Free-text addresses can leak through prompts or tracing. Human takeover can race an in-flight action. Controls and failure tests are in the software specification. Confirm TMS retention of idempotency keys, lifecycle fields, pagination ordering, and the desk’s reminder timing before live rollout.
 
-Source — [pilot brief, kickoff and datasets](https://github.com/neeraj0786/aiopen-r2-datasets/releases/tag/dellivery-v1).
+Source — [pilot brief, kickoff and datasets](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797841775583-dellivery_pack_v1.1.zip).
