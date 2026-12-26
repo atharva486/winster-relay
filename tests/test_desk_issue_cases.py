@@ -55,7 +55,7 @@ class IssueGateway:
 
 
 class NoModel:
-    def confirms(self, text):
+    def confirms(self, text, **kwargs):
         raise AssertionError("Menus and local rules must not call the model interpreter")
 
 
@@ -114,14 +114,15 @@ def test_address_case_1_opener_offers_route_menu_and_immediate_desk_handoff(data
     asyncio.run(run())
 
 
-def test_address_case_2_partial_address_stepwise_then_menu_confirmation(database):
+@pytest.mark.parametrize("landmark_reply", ["near Library", "um its near Library"])
+def test_address_case_2_partial_address_stepwise_then_menu_confirmation(database, landmark_reply):
     async def run():
         async with database() as connect:
             gateway, service, desk, _ = build(connect, reason="ADDRESS_ISSUE")
             case, opener = await service.start("addr-partial", KEY)
             assert "trouble finding your address" in opener
             assert "landmark" in await service.message(case, "Flat 14, Example Lane")
-            assert "six-digit pincode" in await service.message(case, "near Library")
+            assert "six-digit pincode" in await service.message(case, landmark_reply)
             summary = await service.message(case, "pincode 600020")
             assert summary == "Please confirm this delivery address: Flat 14, Example Lane, near Library, PIN 600020."
             chat, client, auth = await web_chat(service, desk, case)
@@ -518,4 +519,70 @@ def test_time_case_12_reason_specific_action_menus_use_the_same_confirmation_pat
                 assert any(entry["event"] == "receipt" for entry in state["messages"])
             assert len(gateway.writes) == 1
             assert gateway.writes[0][0] == ("prepaid" if reason == "COD_NOT_READY" else "rto")
+    asyncio.run(run())
+
+
+def test_gemini_confirms_pending_address_using_only_the_reply(database):
+    from dellivery.interpretation import GeminiBookingInterpreter
+
+    async def run():
+        prompts = []
+
+        def provider(request):
+            payload = json.loads(request.content)
+            assert payload["contents"] == [{"role": "user", "parts": [{"text": "that would be great thanks"}]}]
+            assert "confirm_delivery_address" in payload["systemInstruction"]["parts"][0]["text"]
+            prompts.append(payload)
+            return httpx.Response(200, json={"candidates": [{
+                "finishReason": "STOP", "content": {"parts": [
+                    {"functionCall": {"name": "confirm_delivery_address"}},
+                ]},
+            }]})
+
+        async with database() as connect, httpx.AsyncClient(
+            base_url="https://model.invalid", transport=httpx.MockTransport(provider),
+        ) as client:
+            gateway, service, _, _ = build(connect, reason="ADDRESS_ISSUE")
+            service.interpreter = GeminiBookingInterpreter(client, "fixture")
+            case, _ = await service.start("addr-gemini", KEY)
+            assert "landmark" in await service.message(case, "Flat 14, Example Lane")
+            assert "six-digit pincode" in await service.message(case, "um its near Library")
+            assert "Please confirm" in await service.message(case, "600020")
+            assert not prompts and not gateway.writes
+            await service.message(case, "that would be great thanks")
+            assert len(prompts) == 1
+            assert gateway.writes == [("address_update", {
+                "awb": "addr-gemini", "line1": "Flat 14, Example Lane",
+                "landmark": "Library", "pincode": "600020",
+            })]
+
+    asyncio.run(run())
+
+
+def test_stop_completes_while_address_confirmation_model_is_waiting(database):
+    async def run():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        class WaitingModel:
+            async def confirms(self, text, *, address=False):
+                assert address
+                entered.set()
+                await release.wait()
+                return True
+
+        async with database() as connect:
+            gateway, service, _, _ = build(connect, reason="ADDRESS_ISSUE")
+            service.interpreter = WaitingModel()
+            case, _ = await service.start("addr-model-stop", KEY)
+            await service.message(case, "Flat 14, Example Lane, near Library, 600020")
+            waiting = asyncio.create_task(service.message(case, "that would be great thanks"))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                await asyncio.wait_for(service.message(case, "STOP"), 2)
+            finally:
+                release.set()
+                await waiting
+            assert [kind for kind, _ in gateway.writes] == ["opt_out"]
+
     asyncio.run(run())

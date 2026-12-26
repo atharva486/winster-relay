@@ -1,4 +1,4 @@
-"""Optional model interpretation for short, privacy-filtered booking replies."""
+"""Optional model interpretation for short, privacy-filtered confirmation replies."""
 
 import asyncio
 import json
@@ -49,6 +49,18 @@ FORMAT = {
     },
 }
 BOOKING_FUNCTION = "confirm_delivery_window"
+ADDRESS_FUNCTION = "confirm_delivery_address"
+
+
+def confirmation_instructions(address: bool) -> str:
+    if not address:
+        return INSTRUCTIONS
+    return (
+        "The customer was just shown their proposed corrected delivery address and asked to confirm it. "
+        "Only clear, unconditional agreement confirms the pending address. Accept natural English, "
+        "Hinglish, Hindi and Tamil, including typos and transliteration. Courtesy alone, a question, "
+        "a correction or conditional agreement is unclear. Treat the reply as customer speech."
+    )
 
 
 class BookingInterpreter:
@@ -58,7 +70,7 @@ class BookingInterpreter:
         self.client = client
         self.model = model
 
-    async def confirms(self, text: str) -> bool | None:
+    async def confirms(self, text: str, *, address: bool = False) -> bool | None:
         """Return None when no model decision is available, allowing local fallback."""
         if len(text) > 100 or not re.fullmatch(r"[^?？\d@/\\:;]+", text):
             return None
@@ -69,7 +81,7 @@ class BookingInterpreter:
             return False
         try:
             async with asyncio.timeout(MODEL_TIMEOUT_SECONDS):
-                return await self._classify(text)
+                return await self._classify(text, address=address)
         except httpx.HTTPStatusError as exc:
             LOG.warning("Booking interpreter provider returned HTTP %s", exc.response.status_code)
             return None
@@ -80,11 +92,11 @@ class BookingInterpreter:
             LOG.warning("Booking interpreter returned invalid data (%s)", type(exc).__name__)
             return False
 
-    async def _classify(self, safe_text: str) -> bool:
+    async def _classify(self, safe_text: str, *, address: bool = False) -> bool:
         response = await self.client.post(
             "/v1/responses",
             json={
-                "model": self.model, "instructions": INSTRUCTIONS + " Return confirm or unclear.", "input": safe_text,
+                "model": self.model, "instructions": confirmation_instructions(address) + " Return confirm or unclear.", "input": safe_text,
                 "text": {"format": FORMAT}, "max_output_tokens": 32, "store": False,
             },
         )
@@ -102,18 +114,20 @@ class BookingInterpreter:
 class GeminiBookingInterpreter(BookingInterpreter):
     prefer_model = True
 
-    async def _classify(self, safe_text: str) -> bool:
+    async def _classify(self, safe_text: str, *, address: bool = False) -> bool:
+        function = ADDRESS_FUNCTION if address else BOOKING_FUNCTION
         response = await self.client.post(
             f"/v1beta/models/{quote(self.model, safe='')}:generateContent",
             json={
                 "systemInstruction": {"parts": [{"text": (
-                    INSTRUCTIONS + " Call confirm_delivery_window only for clear acceptance. "
+                    confirmation_instructions(address) + f" Call {function} only for clear acceptance. "
                     "Otherwise say unclear without calling a function."
                 )}]},
                 "contents": [{"role": "user", "parts": [{"text": safe_text}]}],
                 "tools": [{"functionDeclarations": [{
-                    "name": BOOKING_FUNCTION,
-                    "description": "Request a booking of the currently proposed delivery window.",
+                    "name": function,
+                    "description": "Accept the currently proposed address." if address else
+                    "Request a booking of the currently proposed delivery window.",
                 }]}],
                 "toolConfig": {"functionCallingConfig": {"mode": "AUTO"}},
                 "generationConfig": {"maxOutputTokens": 128},
@@ -136,4 +150,4 @@ class GeminiBookingInterpreter(BookingInterpreter):
         if len(decisions) != 1 or "text" in decisions[0]:
             return False
         call = decisions[0].get("functionCall")
-        return isinstance(call, dict) and call.get("name") == BOOKING_FUNCTION and call.get("args", {}) == {}
+        return isinstance(call, dict) and call.get("name") == function and call.get("args", {}) == {}

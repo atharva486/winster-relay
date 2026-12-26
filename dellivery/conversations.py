@@ -49,6 +49,12 @@ class Gateway(Protocol):
     ) -> None: ...
 
 
+class ModelConfirmationNeeded(Exception):
+    def __init__(self, revision: int, *, address: bool):
+        self.revision = revision
+        self.address = address
+
+
 @dataclass(frozen=True)
 class PinCheck:
     tenant: UUID
@@ -238,13 +244,16 @@ class Conversations:
         self, conversation_id: UUID, text: str, *, client_message_id: UUID | None = None,
         expected_revision: int | None = None,
     ) -> str | None:
-        async with self.connection() as conn, conn.transaction():
-            turn = (
-                await self._browser_turn(conn, conversation_id, client_message_id, text, expected_revision)
-                if client_message_id is not None else await self._turn(conn, conversation_id, text)
+        try:
+            turn = await self._process_message(conversation_id, text, client_message_id, expected_revision)
+        except ModelConfirmationNeeded as request:
+            decision = await self.interpreter.confirms(normalize(text), address=True) if request.address else (
+                await self.interpreter.confirms(normalize(text))
             )
-            if turn.text is not None:
-                await self._record(conn, conversation_id, "agent", turn.text)
+            turn = await self._process_message(
+                conversation_id, text, client_message_id, expected_revision,
+                model_result=(request.revision, decision),
+            )
 
         if turn.action_id is None:
             if turn.pin_check is not None:
@@ -285,6 +294,22 @@ class Conversations:
             await self._record(conn, conversation_id, "receipt", reply)
             return reply
 
+    async def _process_message(
+        self, conversation_id: UUID, text: str, client_message_id: UUID | None,
+        expected_revision: int | None, *, model_result: tuple[int, bool | None] | None = None,
+    ) -> Turn:
+        async with self.connection() as conn, conn.transaction():
+            turn = (
+                await self._browser_turn(
+                    conn, conversation_id, client_message_id, text, expected_revision, model_result=model_result,
+                )
+                if client_message_id is not None else
+                await self._turn(conn, conversation_id, text, model_result=model_result)
+            )
+            if turn.text is not None:
+                await self._record(conn, conversation_id, "agent", turn.text)
+            return turn
+
     async def _persist_receipt(self, conn, claim: ClaimedAction) -> None:
         if claim.kind == "opt_out":
             return
@@ -314,7 +339,7 @@ class Conversations:
 
     async def _browser_turn(
         self, conn, conversation_id: UUID, message_id: UUID, text: str,
-        expected_revision: int | None = None,
+        expected_revision: int | None = None, *, model_result: tuple[int, bool | None] | None = None,
     ) -> Turn:
         row = await (await conn.execute(
             "SELECT tenant_id, proposal_revision FROM conversations WHERE id = %s FOR UPDATE",
@@ -343,7 +368,9 @@ class Conversations:
         if expected_revision is not None and revision != expected_revision:
             raise ConversationError(409)
 
-        turn = await self._turn(conn, conversation_id, text, menu_selection=expected_revision is not None)
+        turn = await self._turn(
+            conn, conversation_id, text, menu_selection=expected_revision is not None, model_result=model_result,
+        )
         pin_check = None
         if turn.pin_check is not None:
             pin_check = self.cipher.encrypt(json.dumps([turn.pin_check.revision, turn.pin_check.pincode]).encode())
@@ -353,7 +380,10 @@ class Conversations:
         )
         return turn
 
-    async def _turn(self, conn, conversation_id: UUID, raw: str, *, menu_selection: bool = False) -> Turn:
+    async def _turn(
+        self, conn, conversation_id: UUID, raw: str, *, menu_selection: bool = False,
+        model_result: tuple[int, bool | None] | None = None,
+    ) -> Turn:
         row = await (await conn.execute(
             """
             SELECT c.tenant_id, c.shipment_id, c.incident_id, c.contact_digest, c.language,
@@ -392,6 +422,9 @@ class Conversations:
         if handoff:
             await self._record(conn, conversation_id, "customer", stored_text)
             return Turn(silence=True)
+
+        if model_result is not None and model_result[0] != revision:
+            raise ConversationError(409)
 
         # A confirmed booking can be questioned or reassigned to the desk, but never
         # auto-amended. Handle that before scheduling or confirmation rules.
@@ -511,7 +544,20 @@ class Conversations:
         if selected in {"prepaid", "rto"}:
             await self._proposal(conn, conversation_id, None, None, True, 0, kind=selected)
             return Turn(text=OUTCOME_COPY[language][f"confirm_{selected}"])
-        if selected == "address_update" or (kind == "address_update" and not schedule and not confirms):
+        model_confirmed = False
+        if (
+            kind == "address_update" and awaiting and draft.complete and updated_address == draft
+            and selected is None and not schedule and not menu_selection and not confirms
+            and self.interpreter is not None
+        ):
+            if model_result is None:
+                # Roll back this attempt before making the network call, then revalidate.
+                raise ModelConfirmationNeeded(revision, address=True)
+            model_confirmed = confirms = model_result[1] is True
+
+        if selected == "address_update" or (
+            kind == "address_update" and not schedule and (updated_address != draft or not confirms)
+        ):
             misses = clarification_count + 1 if updated_address == draft else 0
             return await self._stage_address(conn, conversation_id, tenant, language, updated_address, misses)
 
@@ -539,12 +585,13 @@ class Conversations:
                 reply += " " + REPLIES[language]["window_only"]
             return Turn(text=reply)
 
-        model_confirmed = False
         if not menu_selection and awaiting and kind == "reattempt" and self.interpreter is not None and (
             getattr(self.interpreter, "prefer_model", False) or not confirms
         ):
             if valid_slot(day, slot, now):
-                decision = await self.interpreter.confirms(text)
+                if model_result is None:
+                    raise ModelConfirmationNeeded(revision, address=False)
+                decision = model_result[1]
                 if decision is not None:
                     confirms = model_confirmed = decision
 
@@ -571,7 +618,8 @@ class Conversations:
             except ActionConflict:
                 return await self._handoff(conn, conversation_id, language)
             if model_confirmed:
-                await self._policy_event(conn, conversation_id, "model_booking_requested")
+                event = "model_address_confirmed" if kind == "address_update" else "model_booking_requested"
+                await self._policy_event(conn, conversation_id, event)
             await conn.execute(
                 "UPDATE conversations SET action_id = %s, awaiting_confirmation = false WHERE id = %s",
                 (action_id, conversation_id),
