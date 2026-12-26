@@ -2,13 +2,38 @@
 
 [Software requirements](SOFTWARE_REQUIREMENTS.md) govern the build. [Discovery](docs/discovery.md) records the client workflow and success criteria.
 
+## Submission
+
+[Hosted demo](https://winster-relay.onrender.com/) · [Architecture](ARCHITECTURE.md) · [Walkthrough](docs/walkthrough.md) · [Environment template](.env.example)
+
+| Feature | Status |
+| --- | --- |
+| Sandbox intake and write-back | Implemented. The hosted address test confirmed the update in the desk timeline and the sandbox shipment. |
+| Multilingual chat and ops desk | Implemented, including takeover, one inbox reminder, and outcome metrics. |
+| Pincode serviceability and Hindi or Tamil script | Implemented. |
+| Gemini-assisted confirmation | Deployed. The live provider smoke request timed out. Menus use local confirmation. |
+| Outbound voice, external contact evidence, verified delivery | Outside the current web-chat pilot. |
+
+For the local test login, use **Fatima** and the password you set in `.env`. Hosted operator credentials are distributed privately. Customers use a shipment-specific chat link.
+
+### What we built
+
+```text
+Winster Relay helps customers recover failed COD deliveries through multilingual chat, with confirmed updates written back to Dellivery’s TMS.
+FastAPI, PostgreSQL and React power the chat, write-back queue and ops desk. Gemini can interpret eligible typed confirmations.
+Next, we’d connect an outbound channel and measure completed deliveries against a comparable manual cohort.
+```
+
+### AI usage log
+
+- Used Codex to review the brief, draft requirements, implement and review code, add regression tests, and verify the deployment.
+- The app can use Gemini at runtime to interpret eligible confirmation replies. Address parsing, authorization, consent checks and TMS writes run in the application.
+
 ## Run the browser walkthrough
 
-With Docker Compose, start the local simulator and a dedicated PostgreSQL 16 instance:
+With Docker Compose, copy `.env.example` to `.env` and edit the local placeholders. Then start the simulator and a dedicated PostgreSQL 16 instance:
 
 ```sh
-WINSTER_DEMO_PASSWORD=local-walkthrough \
-WINSTER_DEMO_SECRET=replace-with-a-stable-local-secret-of-at-least-32-bytes \
 docker compose up --build
 ```
 
