@@ -118,7 +118,7 @@ OUTCOME_COPY = {
     },
     "hinglish": {
         "address_line": "Ghar ya flat number aur road ya locality bataiye.",
-        "landmark": "Courier ko kaunsa landmark batayein?",
+        "landmark": "Courier ko paas ki koi pehchaan bataiye, jaise mall, school ya mandir ka naam.",
         "pin": "Sahi address ka chhe digit ka pincode bhejiye.",
         "pin_rejected": "Is pincode par delivery available nahi hai. Sahi pincode bhejiye.",
         "confirm_address_update": "Address confirm karein: {line1}, {landmark} ke paas, PIN {pincode}.",
@@ -173,6 +173,7 @@ CHANGE_COPY = {
         "missed_window_any": "Your {booked} booking has passed. The delivery desk will check the current shipment state.",
         "reconcile": "Your booking is still being checked with Dellivery. The delivery desk will review your request once it is resolved.",
         "handoff": "Your {booked} booking is still in place. I'll flag your request for the delivery desk.",
+        "handoff_other": "Your {action} is already confirmed. I'll flag your request for the delivery desk; no second shipment change is made automatically.",
     },
     "hinglish": {
         "standard": "Aapki {booked} delivery abhi book hai. Delivery desk check karega ki ise {requested} mein shift kiya ja sakta hai ya nahi.",
@@ -183,6 +184,7 @@ CHANGE_COPY = {
         "missed_window_any": "Aapka {booked} slot beet chuka hai. Delivery desk current shipment state check karega.",
         "reconcile": "Aapki booking abhi Dellivery se check ho rahi hai. Delivery desk iske resolve hone ke baad aapka request dekhega.",
         "handoff": "Aapki {booked} delivery abhi book hai. Main aapka request delivery desk ko bhej raha hoon.",
+        "handoff_other": "Aapka {action} pehle se confirm ho chuka hai. Main aapka request delivery desk ko bhej raha hoon; doosra shipment change apne aap nahi hoga.",
     },
     "hi": {
         "standard": "आपकी {booked} डिलीवरी अभी बुक है। डिलीवरी टीम जाँच करेगी कि इसे {requested} में बदला जा सकता है या नहीं।",
@@ -193,6 +195,7 @@ CHANGE_COPY = {
         "missed_window_any": "आपका {booked} समय बीत चुका है। डिलीवरी टीम वर्तमान शिपमेंट स्थिति जाँचेगी।",
         "reconcile": "आपकी बुकिंग अभी Dellivery से जाँची जा रही है। डिलीवरी टीम इसे हल होने के बाद आपका अनुरोध देखेगी।",
         "handoff": "आपकी {booked} डिलीवरी अभी बुक है। मैं आपका अनुरोध डिलीवरी टीम को भेज रहा हूँ।",
+        "handoff_other": "आपका {action} पहले से पुष्टि हो चुका है। मैं आपका अनुरोध डिलीवरी टीम को भेज रहा हूँ; कोई दूसरा शिपमेंट बदलाव अपने आप नहीं होगा।",
     },
     "ta": {
         "standard": "உங்கள் {booked} வழங்கல் இன்னும் பதிவாக உள்ளது. அதை {requested} என மாற்ற முடியுமா என விநியோகக் குழு சரிபார்க்கும்.",
@@ -203,6 +206,38 @@ CHANGE_COPY = {
         "missed_window_any": "உங்கள் {booked} நேரம் கடந்துவிட்டது. விநியோகக் குழு தற்போதைய ஏற்றுமதி நிலையைச் சரிபார்க்கும்.",
         "reconcile": "உங்கள் பதிவு இன்னும் Dellivery-யுடன் சரிபார்க்கப்படுகிறது. அது தீர்ந்தபின் விநியோகக் குழு உங்கள் கோரிக்கையை ஆயும்.",
         "handoff": "உங்கள் {booked} வழங்கல் இன்னும் பதிவாக உள்ளது. உங்கள் கோரிக்கையை விநியோகக் குழுவுக்கு அனுப்புகிறேன்.",
+        "handoff_other": "உங்கள் {action} ஏற்கனவே உறுதிசெய்யப்பட்டது. உங்கள் கோரிக்கையை விநியோகக் குழுவுக்கு அனுப்புகிறேன்; மற்றொரு ஏற்றுமதி மாற்றம் தானாகச் செய்யப்படாது.",
+    },
+}
+
+
+# Canonical texts for server-computed reply buttons. Each entry is already
+# recognised by the deterministic local rules in scheduling.py and outcomes.py,
+# so a menu selection never calls a model and carries no customer data.
+MENU_COPY = {
+    "en": {
+        "confirm": "Yes, confirm",
+        "desk": "Talk to delivery desk",
+        "prepaid": "Pay online",
+        "rto": "Return the parcel",
+    },
+    "hinglish": {
+        "confirm": "Haan, confirm",
+        "desk": "Talk to delivery desk",
+        "prepaid": "Pay online",
+        "rto": "Return the parcel",
+    },
+    "hi": {
+        "confirm": "जी हाँ, कर दीजिए।",
+        "desk": "डिलीवरी डेस्क",
+        "prepaid": "ऑनलाइन भुगतान",
+        "rto": "वापस ले",
+    },
+    "ta": {
+        "confirm": "ஆமாம், உறுதி செய்யுங்கள்.",
+        "desk": "விநியோகக் குழு",
+        "prepaid": "ஆன்லைனில் செலுத்தலாமா",
+        "rto": "திருப்பி அனுப்புங்கள்",
     },
 }
 

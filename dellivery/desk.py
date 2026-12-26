@@ -166,7 +166,7 @@ class Desk:
                 owner, revision, contact, active, incident, action_id, action_status,
                 request_status, request_id,
             ) = await self._locked_case(conn, conversation_id)
-            open_request = request_status == "pending"
+            open_request = request_status in {"pending", "contact_only"}
             if not active or action_status == "acknowledged" and not open_request:
                 raise ConversationError(409)
             if owner is not None:
@@ -204,7 +204,7 @@ class Desk:
                 owner, _, contact, active, _, _, action_status,
                 request_status, _,
             ) = await self._locked_case(conn, conversation_id)
-            open_request = request_status == "pending"
+            open_request = request_status in {"pending", "contact_only"}
             if (
                 owner != operator or not active or contact is None
                 or action_status in {"dispatching", "reconcile"}
@@ -304,7 +304,8 @@ class Desk:
             """
             SELECT c.owner_name, c.owner_revision, c.contact_digest,
                    c.incident_id = %s, c.incident_id, c.action_id, a.status,
-                   dr.status, dr.id
+                   COALESCE(dr.status, CASE WHEN c.handoff AND a.kind IN ('address_update', 'prepaid', 'rto')
+                                           THEN 'contact_only' END), dr.id
             FROM conversations c
             LEFT JOIN tms_actions a ON a.id = c.action_id
             LEFT JOIN desk_requests dr ON dr.tenant_id = c.tenant_id

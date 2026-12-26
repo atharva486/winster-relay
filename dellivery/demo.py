@@ -43,6 +43,10 @@ SHIPMENTS = {
     "DEMO-SOUTH": ("Monsoon Goods", "ADDRESS_ISSUE", "ta", "9000000102"),
     "DEMO-CASH": ("Studio Finch", "COD_NOT_READY", "en", "9000000103"),
     "DEMO-RETURN": ("Hearth & Hill", "CUSTOMER_REFUSED", "hi", "9000000104"),
+    "DEMO-ADDRESS-PARTIAL": ("Monsoon Goods", "ADDRESS_ISSUE", "en", "9000000110"),
+    "DEMO-ADDRESS-PIN": ("Monsoon Goods", "ADDRESS_ISSUE", "hi", "9000000111"),
+    "DEMO-TIME-MENU": ("Studio Finch", "CUSTOMER_NOT_REACHABLE", "ta", "9000000112"),
+    "DEMO-CHANGE-REQUEST": ("Hearth & Hill", "CUSTOMER_NOT_REACHABLE", "hinglish", "9000000113"),
 }
 LOG = logging.getLogger("winster.demo")
 

@@ -25,7 +25,7 @@ YES = {
     "ok", "okay", "theek hai", "thik hai", "haan theek hai", "kar dijiye", "ठीक है",
 }
 CHAT_YES = frozenset({
-    "yeah", "yep", "yup", "sure", "that works", "haan pakka", "ji haan kar dijiye",
+    "yeah", "yep", "yup", "sure", "yes sure", "for sure", "that works", "haan pakka", "ji haan kar dijiye",
     "जी हाँ कर दीजिए", "हाँ कर दीजिए", "ஆமாம் உறுதி செய்யுங்கள்", "aamam",
 })
 NO = {"no", "no thanks", "nahi", "nhi", "nahin", "नहीं", "வேண்டாம்", "இல்லை"}
@@ -55,6 +55,7 @@ def is_confirmation(text: str, *, booking: bool = False) -> bool:
     words = command(text)
     # A trailing thumbs-up can decorate an affirmative. An emoji alone is ambiguous.
     words = words.removesuffix(" 👍").rstrip()
+    words = re.sub(r"^(?:ji|jee) ha{2,}n?$", "ji haan", words)
     if words in YES or words in CHAT_YES or words in {
         "ji ha", "ji haan", "jee haan", "ji thik hai", "ji theek hai",
     }:
@@ -145,7 +146,8 @@ DOTTED_DATE = re.compile(r"(?<![\w.])([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4}|[0-9]
 ISO_DATE = re.compile(r"(?<![\w-])([0-9]{4})-([0-9]{2})-([0-9]{2})(?![\w-])")
 DATE_NUMBER = re.compile(
     rf"(?<![\w-])(?:on\s+(?:the\s+)?([0-9]{{1,2}}){ORDINAL}?"
-    rf"|([0-9]{{1,2}})\s*(?:{ORDINAL}|ko|tareekh|tarikh|tarik|को|तारीख|ஆம் தேதி))"
+    rf"|([0-9]{{1,2}})\s*(?:{ORDINAL}|ko|tareekh|tarikh|tarik|को|तारीख|ஆம் தேதி)"
+    r"|([0-9]{1,2})(?=\s+(?:subah|dopahar|dupehar|shaam|sham)\s+ko\b))"
     r"(?![\w:])(?!\s*(?:a\.?m\.?|p\.?m\.?|baje)(?!\w))"
 )
 WEEKDAY_NAMES = (
@@ -163,9 +165,15 @@ CLOCK = re.compile(
     r"(?<![\w:-])(?:(at)\s+)?([0-9]{1,2})(?::([0-9]{2})(?![0-9]))?"
     r"\s*(?:(a\.?m\.?|p\.?m\.?)|(baje|बजे|மணி))?(?![\w:-])"
 )
+LOCAL_CLOCK_CUTOFF = (
+    r"[0-9]{1,2}(?::[0-9]{2})?\s*(?:baje|बजे|மணி|[ap]\.?m\.?)"
+    r"\s+(?:se|ke|से|के)\s+(?:pehle|baad|पहले|बाद)"
+)
 RESTRICTED_TIME = re.compile(
     r"\b(?:(?:only|strictly|exactly)\s+(?:after|before|at)|no (?:earlier|later) than)\b"
     r"|\b(?:after|before|at)\s+[0-9]{1,2}(?::[0-9]{2})?\s*(?:[ap]\.?m\.?)?\s+only\b"
+    rf"|(?<!\w)(?:sirf|सिर्फ)\s+{LOCAL_CLOCK_CUTOFF}(?!\w)"
+    rf"|\b{LOCAL_CLOCK_CUTOFF}\s+(?:hi|ही)(?!\w)"
 )
 
 
@@ -216,7 +224,7 @@ def _requested_day(text: str, today: date) -> tuple[date | None, bool, str]:
     collect(list(TEXT_DATE.finditer(text)), lambda match: match_date(
         match["first_day"] or match["last_day"], MONTHS[match["first_month"] or match["last_month"]], match["year"],
     ))
-    collect(list(DATE_NUMBER.finditer(text)), lambda match: match_date(match[1] or match[2]))
+    collect(list(DATE_NUMBER.finditer(text)), lambda match: match_date(match[1] or match[2] or match[3]))
     collect(list(WEEKDAY.finditer(text)), lambda match: next(
         (candidate for candidate in window if match[1] != "next" and candidate.weekday() == WEEKDAYS[match[2]]), None
     ))

@@ -5,7 +5,7 @@ import re
 import unicodedata
 from dataclasses import asdict, dataclass, replace
 
-from dellivery.scheduling import contains
+from dellivery.scheduling import SLOT_WORDS, contains
 
 PREPAID = (
     "pay online", "online pay", "payment link", "upi link", "online payment",
@@ -38,8 +38,14 @@ SENSITIVE_LABELS = (
 PIN_NAME = r"(?:pincode|pin\s+code|postal\s+code|pin|पिनकोड|பின்கோடு)"
 ADDRESS_LABEL = r"(?:full\s+address|corrected\s+address|new\s+address|address|पता|முகவரி)"
 LANDMARK_START = r"(?:near|landmark|लैंडमार्क)\s*[:\-]?\s+"
-LANDMARK_END = r"\s+(?:ke\s+paas|के\s+पास|அருகில்)$"
+LANDMARK_END = r"\s+(?:ke\s+(?:paas|samne|saamne|samane|smane)|के\s+(?:पास|सामने)|அருகில்)[.!।]*$"
 HOUSE_PREFIX = r"^(?:it\s+is\s+|(?:my\s+)?(?:full\s+|new\s+)?address\s*(?:is|:)|पता\s*[:\-]|முகவரி\s*[:\-])\s*"
+SLOT_NAMES = "|".join(re.escape(word) for words in SLOT_WORDS.values() for word in words)
+DATE_AND_WINDOW = re.compile(
+    rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}(?:st|nd|rd|th)?(?:\s+ko)?) "
+    rf"(?:{SLOT_NAMES})(?: ko)?[.!?।]*",
+    re.I,
+)
 
 
 @dataclass(frozen=True, repr=False)
@@ -70,6 +76,8 @@ def contains_payment_credentials(text: str) -> bool:
 
 def parse_address(text: str, draft: AddressDraft) -> AddressDraft:
     normalized = unicodedata.normalize("NFKC", text).strip()
+    if DATE_AND_WINDOW.fullmatch(" ".join(normalized.split())):
+        return draft
     pin_matches = list(re.finditer(rf"{PIN_NAME}\s*[:\-]?\s*(\d+)", normalized, flags=re.I))
     bare = re.findall(r"(?<![\w-])\d{5,6}(?![\w-])", normalized)
     pincode = draft.pincode

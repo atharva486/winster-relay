@@ -236,10 +236,11 @@ class Conversations:
 
     async def message(
         self, conversation_id: UUID, text: str, *, client_message_id: UUID | None = None,
+        expected_revision: int | None = None,
     ) -> str | None:
         async with self.connection() as conn, conn.transaction():
             turn = (
-                await self._browser_turn(conn, conversation_id, client_message_id, text)
+                await self._browser_turn(conn, conversation_id, client_message_id, text, expected_revision)
                 if client_message_id is not None else await self._turn(conn, conversation_id, text)
             )
             if turn.text is not None:
@@ -311,13 +312,17 @@ class Conversations:
             return self._summary(language, "done", day, slot)
         return OUTCOME_COPY[language][f"done_{kind}"]
 
-    async def _browser_turn(self, conn, conversation_id: UUID, message_id: UUID, text: str) -> Turn:
+    async def _browser_turn(
+        self, conn, conversation_id: UUID, message_id: UUID, text: str,
+        expected_revision: int | None = None,
+    ) -> Turn:
         row = await (await conn.execute(
-            "SELECT tenant_id FROM conversations WHERE id = %s FOR UPDATE", (conversation_id,)
+            "SELECT tenant_id, proposal_revision FROM conversations WHERE id = %s FOR UPDATE",
+            (conversation_id,),
         )).fetchone()
         if row is None:
             raise ConversationError(404)
-        tenant, = row
+        tenant, revision = row
         digest = self._hash(b"web-turn:" + conversation_id.bytes + text.encode())
         duplicate = await (await conn.execute(
             """
@@ -332,11 +337,13 @@ class Conversations:
                 raise ConversationError(409)
             pin_check = None
             if sealed_pin is not None:
-                revision, pin = json.loads(self.cipher.decrypt(sealed_pin))
-                pin_check = PinCheck(tenant, revision, pin)
+                check_revision, pin = json.loads(self.cipher.decrypt(sealed_pin))
+                pin_check = PinCheck(tenant, check_revision, pin)
             return Turn(action_id=action_id, silence=silent, pin_check=pin_check)
+        if expected_revision is not None and revision != expected_revision:
+            raise ConversationError(409)
 
-        turn = await self._turn(conn, conversation_id, text)
+        turn = await self._turn(conn, conversation_id, text, menu_selection=expected_revision is not None)
         pin_check = None
         if turn.pin_check is not None:
             pin_check = self.cipher.encrypt(json.dumps([turn.pin_check.revision, turn.pin_check.pincode]).encode())
@@ -346,7 +353,7 @@ class Conversations:
         )
         return turn
 
-    async def _turn(self, conn, conversation_id: UUID, raw: str) -> Turn:
+    async def _turn(self, conn, conversation_id: UUID, raw: str, *, menu_selection: bool = False) -> Turn:
         row = await (await conn.execute(
             """
             SELECT c.tenant_id, c.shipment_id, c.incident_id, c.contact_digest, c.language,
@@ -388,11 +395,12 @@ class Conversations:
 
         # A confirmed booking can be questioned or reassigned to the desk, but never
         # auto-amended. Handle that before scheduling or confirmation rules.
-        amendment = await self._amendment_turn(
-            conn, conversation_id, tenant, ship, incident, language, raw, text, existing, brand, sealed,
-        )
-        if amendment is not None:
-            return amendment
+        if not has_payment_credentials:
+            amendment = await self._amendment_turn(
+                conn, conversation_id, tenant, ship, incident, language, raw, text, existing, brand, sealed,
+            )
+            if amendment is not None:
+                return amendment
 
         policy = self.policy_for(self.stored_brand(brand, sealed))
         detected, explicit_switch = reply_language(text, language)
@@ -437,6 +445,11 @@ class Conversations:
                     summary = summary.format(**asdict(AddressDraft.decode(self.cipher.decrypt(sealed_address))))
                 reply += " " + summary
             return Turn(text=reply)
+        if is_desk_request(text) and not confirms:
+            # Menu or typed request for a person routes immediately (policy Section 3).
+            if existing is not None:
+                await self._withdraw_pending(conn, existing)
+            return await self._handoff(conn, conversation_id, language)
         requested = requested_outcomes(text)
         draft = AddressDraft.decode(self.cipher.decrypt(sealed_address)) if sealed_address else AddressDraft()
         updated_address = parse_address(raw, draft) if kind == "address_update" or "address_update" in requested else draft
@@ -526,9 +539,14 @@ class Conversations:
                 reply += " " + REPLIES[language]["window_only"]
             return Turn(text=reply)
 
-        if awaiting and kind == "reattempt" and not confirms and self.interpreter is not None:
+        model_confirmed = False
+        if not menu_selection and awaiting and kind == "reattempt" and self.interpreter is not None and (
+            getattr(self.interpreter, "prefer_model", False) or not confirms
+        ):
             if valid_slot(day, slot, now):
-                confirms = await self.interpreter.confirms(text)
+                decision = await self.interpreter.confirms(text)
+                if decision is not None:
+                    confirms = model_confirmed = decision
 
         if confirms and awaiting:
             now = self.clock()
@@ -552,6 +570,8 @@ class Conversations:
                 action_id = await self.actions.enqueue(conn, action)
             except ActionConflict:
                 return await self._handoff(conn, conversation_id, language)
+            if model_confirmed:
+                await self._policy_event(conn, conversation_id, "model_booking_requested")
             await conn.execute(
                 "UPDATE conversations SET action_id = %s, awaiting_confirmation = false WHERE id = %s",
                 (action_id, conversation_id),
@@ -864,7 +884,7 @@ class Conversations:
         if row is None:
             return None
         status, kind, booked_date, booked_slot = row
-        if kind != "reattempt" or booked_date is None or booked_slot is None:
+        if kind == "opt_out":
             return None
         detected, _ = reply_language(text, language)
         if detected not in CHANGE_COPY or detected not in self.policy_for(self.stored_brand(brand, sealed)).languages:
@@ -873,11 +893,17 @@ class Conversations:
         await conn.execute("UPDATE conversations SET language = %s WHERE id = %s", (language, conversation_id))
         await self._record(conn, conversation_id, "customer", raw)
         copy = CHANGE_COPY[language]
-        booked = self._change_label(language, booked_date, booked_slot)
         if status != "acknowledged":
             # Uncertain or in-flight original write: never start a competing change.
             return Turn(text=copy["reconcile"])
+        if kind != "reattempt" or booked_date is None or booked_slot is None:
+            # An acknowledged address, payment link or return has no delivery slot
+            # to preserve. Route to the desk without a second TMS write.
+            action = OUTCOME_COPY[language].get(f"done_{kind}", "").rstrip(".")
+            await self._handoff(conn, conversation_id, language)
+            return Turn(text=copy["handoff_other"].format(action=action or "action"))
 
+        booked = self._change_label(language, booked_date, booked_slot)
         requested_date = requested_slot = None
         if is_change_request(text):
             requested_date, requested_slot = requested_replacement(

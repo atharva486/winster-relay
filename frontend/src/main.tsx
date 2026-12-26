@@ -5,12 +5,18 @@ import './style.css'
 type Case = {
   id: string; shipment_id: string; incident_id: string; brand: string | null; reason_code: string | null
   status: string; action_status: string | null; language: string; attempted_at: string; owner_name: string | null
+  desk_request_id: string | null; request_revision: number | null; original_date: string | null
+  original_slot: string | null; requested_date: string | null; requested_slot: string | null
+  request_timestamp: string | null; review_kind: string | null; request_priority: number | null
+  request_owner: string | null; request_status: string | null; outcome: string | null
+  evidence: string | null; updated_date: string | null; updated_slot: string | null
 }
 type EventEntry = { event: string; time: string; sequence: string; text?: string; actor?: string; action?: string }
 type Timeline = { case: Case; events: EventEntry[] }
 type Metrics = { chat_ready: number; replied: number; resolved: number; recovery_action_pct: number | null; median_resolution_seconds: number | null }
 type Session = { operator: string; csrf_token: string }
-type Thread = { messages: EventEntry[]; can_reply: boolean; language: string; operator: string | null; handoff: boolean }
+type MenuOption = { label: string; text: string; intent: string; revision: number }
+type Thread = { messages: EventEntry[]; can_reply: boolean; language: string; operator: string | null; handoff: boolean; options: MenuOption[] }
 
 class ApiError extends Error {
   constructor(public status: number) { super(status === 503 ? 'The action is still pending. Try again shortly.' : 'This request could not be completed.') }
@@ -23,7 +29,8 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 const post = (body: unknown, headers = {}) => ({ method: 'POST', body: JSON.stringify(body), headers })
 const states: Record<string, string> = {
   open: 'Open', awaiting_confirmation: 'Awaiting confirmation', write_pending: 'Write pending',
-  handoff: 'Needs a person', human: 'Human owned', resolved: 'Resolved', suppressed: 'Opted out', superseded: 'Superseded',
+  handoff: 'Needs a person', human: 'Human owned', resolved: 'Resolved',
+  resolved_with_desk_request: 'Change requested', suppressed: 'Opted out', superseded: 'Superseded',
 }
 const reasons: Record<string, string> = {
   CUSTOMER_NOT_REACHABLE: 'Unreachable', ADDRESS_ISSUE: 'Address issue',
@@ -124,13 +131,13 @@ function Ops({ session, logout }: { session: Session; logout: () => void }) {
     fetchID.current++
     change(value); setPages([]); setSelected(''); setDetail(null); setLink(null)
   }
-  async function act(kind: 'takeover' | 'chat-link' | 'messages', body = {}) {
+  async function act(kind: 'takeover' | 'chat-link' | 'messages' | 'request' | 'request/decision', body = {}) {
     const caseId = detail?.case.id
     if (!caseId || caseId !== selected) return false
     setBusy(true); setActionError(null)
     try {
-      const response = await api<{ token: string } | undefined>(`/api/desk/cases/${caseId}/${kind}`, post(body, csrf))
-      if (kind === 'chat-link' && response) {
+      const response = await api<{ token?: string } | undefined>(`/api/desk/cases/${caseId}/${kind}`, post(body, csrf))
+      if (kind === 'chat-link' && response?.token) {
         setLink({ caseId, href: `${location.origin}/#chat=${encodeURIComponent(response.token)}` }); setCopied(false)
       }
       setRevision(value => value + 1)
@@ -208,7 +215,12 @@ function Ops({ session, logout }: { session: Session; logout: () => void }) {
                   <small>{time(item.time)}{item.actor ? ` · ${item.actor}` : ''}</small>
                 </li>)}</ol></div>
             </div>
-            {caseData.owner_name === session.operator && (caseData.status === 'human' || caseData.status === 'handoff') &&
+            {caseData.desk_request_id && caseData.request_status === 'pending' &&
+              <DeskRequestPanel key={`${caseData.desk_request_id}:${caseData.request_revision}`} item={caseData}
+                owned={caseData.owner_name === session.operator} busy={busy}
+                act={(kind, body) => act(kind, body)} />}
+            {caseData.owner_name === session.operator &&
+              ['human', 'handoff', 'resolved_with_desk_request'].includes(caseData.status) &&
               <div>{caseData.action_status !== 'acknowledged' && <p className="muted inset">Booking unconfirmed. Check the timeline before promising a delivery window.</p>}<Composer key={caseData.id} submit={text => act('messages', { text })} disabled={busy} /></div>}
           </> : <p className="empty">{selected ? 'Loading shipment…' : 'Select a case to see its conversation and timeline.'}</p>}
         </section>
@@ -243,6 +255,82 @@ function Composer({ submit, disabled, placeholder = 'Write a message' }: { submi
   </form>
 }
 
+function DeskRequestPanel({ item, owned, busy, act }: {
+  item: Case; owned: boolean; busy: boolean
+  act: (kind: 'request' | 'request/decision', body: Record<string, unknown>) => Promise<boolean>
+}) {
+  const [requestedDate, setRequestedDate] = useState(item.requested_date ?? '')
+  const [requestedSlot, setRequestedSlot] = useState(item.requested_slot ?? '')
+  const [status, setStatus] = useState<'approved' | 'rejected' | 'cancelled'>('approved')
+  const [evidence, setEvidence] = useState('')
+  const [outcome, setOutcome] = useState('')
+  const [updatedDate, setUpdatedDate] = useState(item.original_date ?? '')
+  const [updatedSlot, setUpdatedSlot] = useState(item.original_slot ?? '')
+  const [error, setError] = useState('')
+  const revision = item.request_revision ?? 1
+  const approved = status === 'approved'
+  async function revise(event: FormEvent) {
+    event.preventDefault()
+    setError('')
+    await act('request', {
+      requested_date: requestedDate || null, requested_slot: requestedSlot || null, expected_revision: revision,
+    })
+  }
+  async function decide(event: FormEvent) {
+    event.preventDefault()
+    setError('')
+    if (approved && (!evidence.trim() || !updatedDate || !updatedSlot)) {
+      setError('Approval needs dispatch evidence and the updated date and slot.'); return
+    }
+    if (!approved && !outcome.trim()) {
+      setError('Record the outcome before closing this request.'); return
+    }
+    await act('request/decision', {
+      status,
+      evidence: approved ? evidence.trim() : null,
+      outcome: approved ? null : outcome.trim(),
+      updated_date: approved ? updatedDate : null,
+      updated_slot: approved ? updatedSlot : null,
+      expected_revision: revision,
+    })
+  }
+  return <section className="request-panel" aria-label="Confirmed booking change request">
+    <div className="request-head"><h3>Change request · {humanize(item.review_kind ?? 'standard')} review</h3>
+      <small>Revision {revision} · priority {item.request_priority ?? 0} · {item.request_owner ?? 'Unassigned'}</small></div>
+    <div className="request-summary">
+      <span><small>Original acknowledged booking</small><strong>{item.original_date ?? '—'} · {item.original_slot ?? '—'}</strong></span>
+      <span><small>Customer requested</small><strong>{item.requested_date ?? 'Any day'} · {item.requested_slot ?? 'Any slot'}</strong></span>
+    </div>
+    <p className="muted inset">Review only. The original booking stays in place; Dellivery must confirm any amendment.</p>
+    {!owned && <p className="muted inset">Take over this case before reviewing the request.</p>}
+    {error && <p role="alert" className="error inset">{error}</p>}
+    {owned && <div className="request-forms">
+      <form className="request-form" onSubmit={revise}>
+        <h3>Revise requested replacement</h3>
+        <div className="form-row"><label>Date<input type="date" value={requestedDate} onChange={e => setRequestedDate(e.target.value)} /></label>
+          <label>Slot<select value={requestedSlot} onChange={e => setRequestedSlot(e.target.value)}>
+            <option value="">Any slot</option><option value="morning">Morning</option>
+            <option value="afternoon">Afternoon</option><option value="evening">Evening</option></select></label></div>
+        <button className="secondary" disabled={busy} type="submit">Save revision</button>
+      </form>
+      <form className="request-form" onSubmit={decide}>
+        <h3>Record review outcome</h3>
+        <div className="form-row"><label>Decision<select value={status} onChange={e => setStatus(e.target.value as typeof status)}>
+          <option value="approved">Approved with evidence</option>
+          <option value="rejected">Rejected</option><option value="cancelled">Cancelled</option></select></label></div>
+        {approved ? <>
+          <div className="form-row"><label>Updated date<input type="date" value={updatedDate} onChange={e => setUpdatedDate(e.target.value)} required /></label>
+            <label>Updated slot<select value={updatedSlot} onChange={e => setUpdatedSlot(e.target.value)}>
+              <option value="morning">Morning</option><option value="afternoon">Afternoon</option>
+              <option value="evening">Evening</option></select></label></div>
+          <label>Dispatch evidence<input value={evidence} onChange={e => setEvidence(e.target.value)} placeholder="Dellivery confirmation reference" maxLength={1000} required /></label>
+        </> : <label>Outcome<input value={outcome} onChange={e => setOutcome(e.target.value)} placeholder="Why the change could not be made" maxLength={1000} required /></label>}
+        <button disabled={busy} type="submit">Close request</button>
+      </form>
+    </div>}
+  </section>
+}
+
 function Chat({ token }: { token: string }) {
   const [thread, setThread] = useState<Thread | null>(null)
   const [loadError, setLoadError] = useState('')
@@ -250,7 +338,7 @@ function Chat({ token }: { token: string }) {
   const [sending, setSending] = useState(false)
   const [composerVersion, setComposerVersion] = useState(0)
   const [pending, setPending] = useState<{
-    text: string; client_message_id: string; after: string
+    text: string; client_message_id: string; after: string; proposal_revision?: number
   } | null>(null)
   const refresh = useCallback(async () => {
     try {
@@ -270,20 +358,28 @@ function Chat({ token }: { token: string }) {
       setPending(null); setSendError(''); setComposerVersion(value => value + 1)
     }
   }, [pending, thread])
-  async function send(text: string) {
+  async function send(text: string, proposalRevision?: number) {
     setSending(true); setSendError('')
-    const body = pending?.text === text ? pending : {
+    const body = pending?.text === text && pending.proposal_revision === proposalRevision ? pending : {
       text, client_message_id: crypto.randomUUID(), after: thread?.messages.at(-1)?.sequence ?? '0',
+      proposal_revision: proposalRevision,
     }
     setPending(body)
     try {
-      await api('/api/chat/messages', post({ text: body.text, client_message_id: body.client_message_id }, {
+      await api('/api/chat/messages', post({
+        text: body.text, client_message_id: body.client_message_id,
+        ...(body.proposal_revision !== undefined ? { proposal_revision: body.proposal_revision } : {}),
+      }, {
         Authorization: `Bearer ${token}`,
       }))
       setPending(null)
       await refresh()
       return true
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && proposalRevision !== undefined) {
+        setPending(null)
+        await refresh()
+      }
       setSendError(err instanceof ApiError ? err.message : 'Could not send. Try again.')
       return false
     } finally { setSending(false) }
@@ -298,7 +394,14 @@ function Chat({ token }: { token: string }) {
     </div>
     {loadError && <p className="error inset" role="alert">{loadError}</p>}
     {sendError && <p className="error inset" role="alert">{sendError}</p>}
-    {thread?.can_reply && <Composer key={composerVersion} submit={send} disabled={sending} />}
+    {thread?.can_reply && !!thread.options.length && <div className="quick-replies" aria-label="Quick replies">
+      {thread.options.map(option => <button
+        key={`${option.intent}:${option.text}`}
+        className={`quick ${option.intent === 'confirm' ? '' : 'secondary'}`}
+        disabled={sending} onClick={() => void send(option.text, option.revision)}
+      >{option.label}</button>)}
+    </div>}
+    {thread?.can_reply && <Composer key={composerVersion} submit={text => send(text)} disabled={sending} />}
     {thread && !thread.can_reply && <p className="inset muted">This conversation is closed.</p>}
   </section></main>
 }

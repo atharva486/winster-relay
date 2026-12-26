@@ -13,6 +13,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
 from dellivery.conversations import ConversationError, Conversations
+from dellivery.menus import MenuState, as_option_dicts, menu_options
 
 
 def _digest(token: str) -> bytes:
@@ -22,6 +23,7 @@ def _digest(token: str) -> bytes:
 class ChatMessage(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     client_message_id: UUID
+    proposal_revision: int | None = Field(default=None, ge=0)
 
 
 class CustomerChat:
@@ -35,17 +37,22 @@ class CustomerChat:
             row = await (await conn.execute(
                 """
                 SELECT c.contact_digest, c.is_evaluation, s.active_incident_id = c.incident_id,
-                       a.status
+                       a.status, dr.status AS request_status, c.handoff
                 FROM conversations c JOIN ndr_shipments s ON s.id = c.shipment_id
                 LEFT JOIN tms_actions a ON a.id = c.action_id
+                LEFT JOIN desk_requests dr ON dr.tenant_id = c.tenant_id
+                    AND dr.incident_id = c.incident_id AND dr.status = 'pending'
                 WHERE c.tenant_id = %s AND c.id = %s FOR SHARE OF s, c
                 """,
                 (tenant, case),
             )).fetchone()
             if row is None:
                 raise ConversationError(404)
-            contact, evaluation, active, action_status = row
-            if contact is None or evaluation or not active or action_status == "acknowledged":
+            contact, evaluation, active, action_status, request_status, handoff = row
+            if (
+                contact is None or evaluation or not active
+                or (action_status == "acknowledged" and request_status != "pending" and not handoff)
+            ):
                 raise ConversationError(409)
             if (await self.conversations._preference(conn, tenant, contact))[0]:
                 raise ConversationError(409)
@@ -61,7 +68,8 @@ class CustomerChat:
 
     async def state(self, token: str) -> dict:
         async with self.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-            case, language, owner, opted_out, handoff = await self._resolve(conn, token)
+            row = await self._resolve(conn, cur, token)
+            case = row["id"]
             await cur.execute(
                 """
                 SELECT role AS event, created_at AS time, id::text AS sequence, sealed_text
@@ -72,30 +80,62 @@ class CustomerChat:
             messages = await cur.fetchall()
         for message in messages:
             message["text"] = self.conversations.cipher.decrypt(message.pop("sealed_text")).decode()
+        conversations = self.conversations
+        policy = conversations.policy_for(conversations.stored_brand(row["brand"], row["sealed_context"]))
+        options = menu_options(MenuState(
+            language=row["language"],
+            reason_code=row["reason_code"],
+            kind=row["proposal_kind"],
+            day=row["proposal_date"],
+            slot=row["proposal_slot"],
+            revision=row["proposal_revision"],
+            awaiting=row["awaiting_confirmation"],
+            action_status=row["action_status"],
+            pending_clock=row["pending_clock"],
+            handoff=row["handoff"],
+            opted_out=row["opted_out"],
+            owner_name=row["owner_name"],
+            active=row["active"],
+            evaluation=row["is_evaluation"],
+            policy=policy,
+            now=conversations.clock(),
+        ))
         return {
-            "messages": messages, "can_reply": not opted_out, "language": language,
-            "operator": owner, "handoff": handoff,
+            "messages": messages, "can_reply": not row["opted_out"], "language": row["language"],
+            "operator": row["owner_name"], "handoff": row["handoff"],
+            "options": as_option_dicts(options),
         }
 
     async def send(self, token: str, message: ChatMessage) -> None:
-        async with self.connection() as conn:
-            case, _, _, _, _ = await self._resolve(conn, token)
-        await self.conversations.message(case, message.text, client_message_id=message.client_message_id)
+        async with self.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            row = await self._resolve(conn, cur, token)
+        await self.conversations.message(
+            row["id"], message.text,
+            client_message_id=message.client_message_id,
+            expected_revision=message.proposal_revision,
+        )
 
     @staticmethod
-    async def _resolve(conn, token: str):
+    async def _resolve(conn, cur, token: str) -> dict:
         if len(token) != 43:
             raise ConversationError(404)
-        row = await (await conn.execute(
+        await cur.execute(
             """
-            SELECT c.id, c.language, c.owner_name, p.opted_out, c.handoff
+            SELECT c.id, c.language, c.owner_name, p.opted_out, c.handoff,
+                   c.proposal_kind, c.proposal_date, c.proposal_slot, c.proposal_revision,
+                   c.awaiting_confirmation, c.pending_clock, c.is_evaluation,
+                   i.brand, i.sealed_context, i.reason_code,
+                   s.active_incident_id = c.incident_id AS active, a.status AS action_status
             FROM customer_chat_links l JOIN conversations c ON c.id = l.conversation_id
             JOIN ndr_shipments s ON s.active_incident_id = c.incident_id
+            JOIN ndr_incidents i ON i.id = c.incident_id
             JOIN contact_preferences p ON p.tenant_id = c.tenant_id AND p.contact_digest = c.contact_digest
+            LEFT JOIN tms_actions a ON a.id = c.action_id
             WHERE l.token_digest = %s AND l.expires_at > clock_timestamp() AND NOT c.is_evaluation
             """,
             (_digest(token),),
-        )).fetchone()
+        )
+        row = await cur.fetchone()
         if row is None:
             raise ConversationError(404)
         return row
