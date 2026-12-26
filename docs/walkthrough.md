@@ -1,5 +1,17 @@
 # Winster Relay walkthrough
 
+## Three-minute submission video
+
+| Time | Show | Say |
+| --- | --- | --- |
+| 0:00–0:25 | Recovery desk with an open address issue | “When a cash-on-delivery attempt fails, Dellivery ops calls the customer to work out what happened. If the parcel gets returned, the brand pays ₹150–₹200. Winster Relay helps the customer resolve the issue and gives ops a record of what happened.” |
+| 0:25–1:25 | Open the case’s **Chat link** and act as the customer | “The courier couldn’t find this address. I’ll give the flat and street, then type ‘um its near Library’ like a customer would.” Enter a serviceable pincode, show the address summary, then confirm. Use a fresh test shipment and a synthetic address. |
+| 1:25–2:05 | Return to the desk and open the shipment timeline | “Here’s the customer’s confirmation and the TMS acknowledgement. We can see what was sent and whether it succeeded.” If the case is connected to the live sandbox, show the shipment response before and after using the same tenant and AWB. Hide the authorization tab and key. |
+| 2:05–2:35 | Show a fresh unreachable case and its date and slot menu. Point to **Take over** on the desk | “Customers can use the menu for a quick rebooking. They can also type a reply or ask for the delivery desk. Ops can take over the conversation with the context already in front of them.” |
+| 2:35–3:00 | Show the ops metrics | “For week one I’d track accepted recovery actions, median time to resolve, and actual re-attempt success and returns once the outcomes mature. I’d compare those with similar cases worked manually.” |
+
+Rehearse with fresh cases before recording. If a TMS write is pending, use the timeline to explain that the app waits for acknowledgement. Label simulated TMS footage and keep customer identifiers and credentials off screen.
+
 ## Five-minute browser demo
 
 1. Sign in to the local Recovery desk as Fatima. Open **Unreachable**, choose **Chat link**, and open the private customer chat.

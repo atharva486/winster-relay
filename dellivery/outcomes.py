@@ -37,7 +37,10 @@ SENSITIVE_LABELS = (
 )
 PIN_NAME = r"(?:pincode|pin\s+code|postal\s+code|pin|पिनकोड|பின்கோடு)"
 ADDRESS_LABEL = r"(?:full\s+address|corrected\s+address|new\s+address|address|पता|முகவரி)"
-LANDMARK_START = r"(?:near|landmark|लैंडमार्क)\s*[:\-]?\s+"
+LANDMARK_START = (
+    r"(?:um+\s+|uh+\s+)?(?:it(?:['’]?s|\s+is)\s+)?"
+    r"(?:near|landmark|लैंडमार्क)\s*[:\-]?\s+"
+)
 LANDMARK_END = r"\s+(?:ke\s+(?:paas|samne|saamne|samane|smane)|के\s+(?:पास|सामने)|அருகில்)[.!।]*$"
 HOUSE_PREFIX = r"^(?:it\s+is\s+|(?:my\s+)?(?:full\s+|new\s+)?address\s*(?:is|:)|पता\s*[:\-]|முகவரி\s*[:\-])\s*"
 SLOT_NAMES = "|".join(re.escape(word) for words in SLOT_WORDS.values() for word in words)

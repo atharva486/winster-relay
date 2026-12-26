@@ -25,3 +25,21 @@ def test_date_and_slot_are_not_parsed_as_a_house_address(text, day, slot):
 def test_front_of_landmark_preserves_existing_address(text, landmark):
     draft = parse_address(text, AddressDraft(line1="Flat 12, Lake Road"))
     assert (draft.line1, draft.landmark, draft.pincode) == ("Flat 12, Lake Road", landmark, None)
+
+
+@pytest.mark.parametrize("reply", [
+    "um its near the sainath hospital",
+    "Um, it’s near the sainath hospital.",
+    "Uh it is near the sainath hospital",
+])
+def test_conversational_landmark_reply_preserves_address(reply):
+    draft = parse_address("hey the flat no 1 sai park sector 9 pune is the address", AddressDraft())
+    updated = parse_address(reply, draft)
+    assert updated == AddressDraft(draft.line1, "the sainath hospital")
+    assert parse_address("411019", updated).complete
+
+
+def test_embedded_or_negated_near_does_not_set_landmark():
+    draft = AddressDraft("Flat 1, Sai Park")
+    assert parse_address("it's not near the hospital", draft) == draft
+    assert parse_address("Flat 2 near the hospital", draft) == AddressDraft("Flat 2 near the hospital")
